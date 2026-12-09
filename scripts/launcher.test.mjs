@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 
-const harness = `import Foundation
+const harness = `import AppKit
 let arguments = CommandLine.arguments
 switch arguments[1] {
 case "consumers":
@@ -22,6 +22,38 @@ case "reveal":
 case "catalog":
     let catalog = desktopCatalog(URL(fileURLWithPath: arguments[2]), languages: [arguments[3]])
     print(catalog["launcher.code"] ?? "missing")
+case "flow":
+    func report(_ action: DesktopSetupAction?) {
+        switch action {
+        case .reveal: print("reveal")
+        case .open(let grant): print(grant.title)
+        case .finish: print("finish")
+        case nil: print("idle")
+        }
+    }
+    var flow = DesktopSetupFlow()
+    report(flow.advance(installed: true, granted: []))
+    flow.start()
+    report(flow.advance(installed: false, granted: []))
+    report(flow.advance(installed: true, granted: []))
+    flow.start()
+    report(flow.advance(installed: true, granted: []))
+    report(flow.advance(installed: true, granted: []))
+    report(flow.advance(installed: true, granted: [.accessibility]))
+    report(flow.advance(installed: true, granted: [.accessibility]))
+    report(flow.advance(installed: true, granted: [.accessibility, .screen]))
+    report(flow.advance(installed: true, granted: [.accessibility]))
+    flow.start()
+    report(flow.advance(installed: true, granted: [.screen]))
+case "layout":
+    let catalog = desktopCatalog(URL(fileURLWithPath: arguments[2]), languages: [arguments[3]])
+    let launcher = DesktopLauncher(consumers: [], catalog: catalog)
+    let content = launcher.contentView(installed: arguments[4] == "installed", embedded: arguments[4] == "embedded")
+    func labels(_ view: NSView) -> [String] {
+        if let field = view as? NSTextField { return [field.stringValue] }
+        return view.subviews.flatMap(labels)
+    }
+    print(labels(content).joined(separator: "\\n"))
 case "download":
     print(desktopDownloadURL.absoluteString)
 default:
@@ -78,6 +110,30 @@ describe.runIf(process.platform === 'darwin')('desktop launcher', () => {
     expect(run('installed', join(directory, 'home'))).toBe('[true, true, false, true, true, false, false, false]');
     expect(run('reveal', '/tmp/dist/Arara Desktop.app')).toBe('/tmp/dist/Arara Desktop.app');
     expect(run('reveal', '/tmp/Downloads/Arara Code.app/Contents/Helpers/Arara Desktop.app')).toBe('/tmp/Downloads/Arara Code.app');
+  });
+
+  it('opens each missing permission once during setup and stops after completion', () => {
+    expect(run('flow').split('\n')).toEqual([
+      'idle', 'reveal', 'idle',
+      'launcher.accessibility', 'idle', 'launcher.screen', 'idle',
+      'finish', 'idle', 'launcher.accessibility',
+    ]);
+  });
+
+  it('renders the installation step only when needed and orders permissions in all catalogs', () => {
+    const locales = resolve('src/locales');
+    for (const language of ['en', 'pt', 'es']) {
+      const catalog = JSON.parse(readFileSync(join(locales, `${language}.json`), 'utf8'));
+      for (const [location, move] of [['installed'], ['standalone', 'launcher.move'], ['embedded', 'launcher.move.host']]) {
+        const labels = run('layout', locales, language, location).split('\n');
+        expect(labels).toEqual([
+          'desktop.name', 'launcher.summary',
+          ...(move ? ['launcher.install', move] : []),
+          'launcher.accessibility', 'launcher.accessibility.detail',
+          'launcher.screen', 'launcher.screen.detail', 'launcher.update', 'launcher.complete', 'launcher.restart',
+        ].map(key => catalog[key]));
+      }
+    }
   });
 
   it('reads the launcher labels in each language and redirects downloads to the site', () => {
