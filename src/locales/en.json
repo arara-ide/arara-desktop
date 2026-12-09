@@ -1,7 +1,18 @@
 {
   "desktop.name": "Arara Desktop",
-  "setup.detail": "Accessibility may be named Device Control & Data Access on your macOS version. Before continuing, move Arara Desktop to Applications. In Privacy & Security, allow Accessibility for Arara Desktop; window capture requires Screen Recording. Audio is not used. If access is enabled but fails after an update, remove the old Arara Desktop entry and add the app from Applications again. Also check Arara Code when macOS attributes the request to the host. Reopen the apps afterwards. Audio and bypassing the private window picker are not required by this helper.",
-  "setup.continue": "Continue",
-  "setup.cancel": "Cancel",
-  "setup.linux": "Allow screen capture and control in the system dialogs. You do not need to select a monitor."
+  "setup.linux": "Allow screen capture and control in the system dialogs. You do not need to select a monitor.",
+  "launcher.summary": "Arara Desktop lets Arara Code and Arara Vibes use apps on this computer. macOS asks for these permissions only for Arara Desktop.",
+  "launcher.permissions": "Permissions",
+  "launcher.accessibility": "Accessibility",
+  "launcher.accessibility.detail": "Read and control app windows.",
+  "launcher.screen": "Screen Recording",
+  "launcher.screen.detail": "Capture a window when reading it is not enough. Audio is never captured.",
+  "launcher.allow": "Allow",
+  "launcher.allowed": "Allowed",
+  "launcher.move": "Move Arara Desktop, or the app that includes it, to Applications before allowing access.",
+  "launcher.reveal": "Show in Finder",
+  "launcher.update": "If access is on but fails after an update, remove Arara Desktop from the list and click Allow here again.",
+  "launcher.open": "Open with",
+  "launcher.code": "Use in Arara Code",
+  "launcher.vibes": "Use in Arara Vibes"
 }

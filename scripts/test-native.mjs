@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
 const { version: appVersion } = JSON.parse(readFileSync('package.json', 'utf8'));
 const binary = process.platform === 'darwin' ? resolve('dist/Arara Desktop.app/Contents/MacOS/arara-desktop') : resolve(`dist/arara-desktop${process.platform === 'win32' ? '.exe' : ''}`);
-const child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+const child = spawn(binary, process.platform === 'darwin' ? ['--disclaim'] : [], { stdio: ['pipe', 'pipe', 'inherit'] });
 const lines = createInterface({ input: child.stdout });
 const pending = [];
 lines.on('line', line => pending.shift()?.(JSON.parse(line)));
@@ -22,6 +22,7 @@ try {
   assert.equal(status.result.platform, process.platform);
   assert.equal(status.result.audio, false);
   assert.equal(typeof status.result.accessibility, 'boolean');
+  if (process.platform === 'darwin') assert.equal(status.result.responsible, 'self');
   if (process.platform === 'darwin' && status.result.defaultBrowser !== undefined) assert.match(status.result.defaultBrowser, /^[A-Za-z0-9.-]+$/);
   if (status.result.sessionLocked === true) {
     assert.equal(status.result.input, false);

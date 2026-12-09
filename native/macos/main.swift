@@ -4,6 +4,8 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+desktopDisclaim(desktopLaunchArguments(CommandLine.arguments), executable: Bundle.main.executablePath ?? CommandLine.arguments[0])
+
 struct DesktopFailure: Error {
     let code: String
 }
@@ -480,7 +482,7 @@ func execute(_ request: [String: Any]) throws -> [String: Any] {
     let action = request["action"] as? String ?? ""
     if action == "status" {
         let locked = sessionLocked()
-        var status: [String: Any] = ["appVersion": appVersion, "platform": "darwin", "accessibility": AXIsProcessTrusted(), "actions": ["list_windows", "focus_window", "take_snapshot", "read", "act", "take_screenshot", "input", "launch_app", "stop"], "screenshots": CGPreflightScreenCaptureAccess(), "input": AXIsProcessTrusted() && !locked, "sessionLocked": locked, "audio": false]
+        var status: [String: Any] = ["appVersion": appVersion, "platform": "darwin", "accessibility": AXIsProcessTrusted(), "actions": ["list_windows", "focus_window", "take_snapshot", "read", "act", "take_screenshot", "input", "launch_app", "stop"], "screenshots": CGPreflightScreenCaptureAccess(), "input": AXIsProcessTrusted() && !locked, "sessionLocked": locked, "audio": false, "responsible": desktopResponsibility()]
         if let url = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!), let identifier = Bundle(url: url)?.bundleIdentifier { status["defaultBrowser"] = identifier }
         return status
     }
@@ -528,24 +530,7 @@ if let icon = NSImage(contentsOf: Bundle.main.bundleURL.appendingPathComponent("
 }
 let hasInputPipe = fstat(STDIN_FILENO, &inputStat) == 0 && (inputStat.st_mode & S_IFMT == S_IFIFO || inputStat.st_mode & S_IFMT == S_IFSOCK || inputStat.st_mode & S_IFMT == S_IFREG)
 if CommandLine.arguments.contains("--permissions") || !hasInputPipe && isatty(STDIN_FILENO) == 0 {
-    let locale = Locale.preferredLanguages.first ?? "en"
-    let title = "Arara Desktop"
-    let language = locale.hasPrefix("pt") ? "pt" : locale.hasPrefix("es") ? "es" : "en"
-    let resources = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/locales")
-    let data = try! Data(contentsOf: resources.appendingPathComponent("\(language).json"))
-    let catalog = try! JSONSerialization.jsonObject(with: data) as! [String: String]
-    let message = catalog["setup.detail"]!
-    let alert = NSAlert()
-    alert.messageText = title
-    alert.informativeText = message
-    alert.addButton(withTitle: catalog["setup.continue"]!)
-    alert.addButton(withTitle: catalog["setup.cancel"]!)
-    NSApplication.shared.activate(ignoringOtherApps: true)
-    if alert.runModal() == .alertFirstButtonReturn {
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: Bundle.main.bundlePath)])
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-    }
-    exit(0)
+    runDesktopLauncher()
 }
 
 signal(SIGTERM, SIG_IGN)
