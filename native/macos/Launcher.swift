@@ -11,7 +11,7 @@ let desktopConsumers = [
     DesktopConsumer(id: "code", bundleIdentifier: "com.arara.code", label: "launcher.code"),
     DesktopConsumer(id: "vibes", bundleIdentifier: "br.app.code.arara.vibes", label: "launcher.vibes"),
 ]
-let desktopDownloadURL = URL(string: "https://arara.code.app.br")!
+let desktopDownloadURL = URL(string: "https://code.app.br")!
 
 func desktopApplicationDirectories(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
     [URL(fileURLWithPath: "/Applications"), home.appendingPathComponent("Applications")]
