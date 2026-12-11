@@ -141,6 +141,6 @@ describe.runIf(process.platform === 'darwin')('desktop launcher', () => {
     expect(run('catalog', locales, 'pt-BR')).toBe(JSON.parse(readFileSync(join(locales, 'pt.json'), 'utf8'))['launcher.code']);
     expect(run('catalog', locales, 'es-MX')).toBe('Usar en Arara Code');
     expect(run('catalog', locales, 'de-DE')).toBe('Use in Arara Code');
-    expect(run('download')).toBe('https://arara.code.app.br');
+    expect(run('download')).toBe('https://code.app.br');
   });
 });
