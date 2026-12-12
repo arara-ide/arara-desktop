@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile, spawnSync } from 'node:child_process';
@@ -7,7 +7,31 @@ import { promisify } from 'node:util';
 
 const harness = `import AppKit
 let arguments = CommandLine.arguments
+if Bundle.main.bundleIdentifier?.hasPrefix("test.arara.launcher.") == true {
+    NSApplication.shared.run()
+    exit(0)
+}
 switch arguments[1] {
+case "restart":
+    _ = NSApplication.shared
+    let target = URL(fileURLWithPath: arguments[2])
+    let consumer = DesktopConsumer(id: "code", bundleIdentifier: arguments[3], label: "launcher.code")
+    openDesktopConsumer(consumer, target, restart: false) { started in
+        guard started, let first = runningDesktopConsumer(consumer, target) else { exit(3) }
+        let launcher = DesktopLauncher(consumers: [(consumer, target)])
+        func hasApply(_ view: NSView) -> Bool {
+            if let button = view as? NSButton { return button.title == "launcher.apply" }
+            return view.subviews.contains(where: hasApply)
+        }
+        guard hasApply(launcher.contentView(installed: true, embedded: true)) else { _ = first.terminate(); exit(4) }
+        openDesktopConsumer(consumer, target, restart: true) { restarted in
+            guard restarted, let second = runningDesktopConsumer(consumer, target) else { _ = first.terminate(); exit(5) }
+            _ = second.terminate()
+            print(first.isTerminated && second.processIdentifier != first.processIdentifier ? "reopened" : "failed")
+            exit(0)
+        }
+    }
+    RunLoop.main.run()
 case "consumers":
     let found = installedDesktopConsumers(in: arguments.dropFirst(2).map { URL(fileURLWithPath: $0) })
     print(found.map { "\\($0.0.id)=\\($0.1.lastPathComponent)" }.joined(separator: ","))
@@ -45,6 +69,15 @@ case "flow":
     report(flow.advance(installed: true, granted: [.accessibility]))
     flow.start()
     report(flow.advance(installed: true, granted: [.screen]))
+case "actions":
+    _ = NSApplication.shared
+    let catalog = desktopCatalog(URL(fileURLWithPath: arguments[2]), languages: [arguments[3]])
+    let launcher = DesktopLauncher(consumers: desktopConsumers.map { ($0, URL(fileURLWithPath: "/tmp")) }, catalog: catalog)
+    func titles(_ view: NSView) -> [String] {
+        if let button = view as? NSButton, !button.title.isEmpty { return [button.title] }
+        return view.subviews.flatMap(titles)
+    }
+    print(titles(launcher.contentView(installed: true, embedded: true)).joined(separator: ","))
 case "layout":
     let catalog = desktopCatalog(URL(fileURLWithPath: arguments[2]), languages: [arguments[3]])
     let launcher = DesktopLauncher(consumers: [], catalog: catalog)
@@ -83,6 +116,20 @@ describe.runIf(process.platform === 'darwin')('desktop launcher', () => {
     await promisify(execFile)('xcrun', ['swiftc', resolve('native/macos/Launcher.swift'), main, '-o', binary], { encoding: 'utf8', timeout: 90000 });
   }, 100000);
   afterAll(() => { if (directory) rmSync(directory, { recursive: true }); });
+
+  it('quits and reopens the same disposable app with a fresh PID', () => {
+    const id = 'test.arara.launcher.' + process.pid;
+    const bundle = join(directory, 'Fixture.app');
+    app(directory, 'Fixture', id);
+    const contents = join(bundle, 'Contents');
+    const plist = join(contents, 'Info.plist');
+    writeFileSync(plist, readFileSync(plist, 'utf8').replace('</dict>', '<key>CFBundleExecutable</key><string>Fixture</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/></dict>'));
+    mkdirSync(join(contents, 'MacOS'));
+    copyFileSync(binary, join(contents, 'MacOS', 'Fixture'));
+    const result = spawnSync(binary, ['restart', bundle, id], { encoding: 'utf8', timeout: 15000 });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe('reopened');
+  }, 20000);
 
   it('offers only the installed consumers, Code before Vibes', () => {
     const none = join(directory, 'none');
@@ -124,13 +171,14 @@ describe.runIf(process.platform === 'darwin')('desktop launcher', () => {
     const locales = resolve('src/locales');
     for (const language of ['en', 'pt', 'es']) {
       const catalog = JSON.parse(readFileSync(join(locales, `${language}.json`), 'utf8'));
+      expect(run('actions', locales, language)).toBe(catalog['launcher.code']);
       for (const [location, move] of [['installed'], ['standalone', 'launcher.move'], ['embedded', 'launcher.move.host']]) {
         const labels = run('layout', locales, language, location).split('\n');
         expect(labels).toEqual([
           'desktop.name', 'launcher.summary',
           ...(move ? ['launcher.install', move] : []),
           'launcher.accessibility', 'launcher.accessibility.detail',
-          'launcher.screen', 'launcher.screen.detail', 'launcher.update', 'launcher.complete', 'launcher.restart',
+          'launcher.screen', 'launcher.screen.detail', 'launcher.update', 'launcher.complete', 'launcher.restart', 'launcher.failed',
         ].map(key => catalog[key]));
       }
     }

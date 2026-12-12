@@ -90,13 +90,13 @@ struct DesktopSetupFlow {
         current = nil
     }
 
-    mutating func advance(installed: Bool, granted: Set<DesktopGrant>) -> DesktopSetupAction? {
+    mutating func advance(installed: Bool, granted: Set<DesktopGrant>, required: [DesktopGrant] = DesktopGrant.allCases) -> DesktopSetupAction? {
         guard isRunning else { return nil }
         guard installed else {
             isRunning = false
             return .reveal
         }
-        guard let next = DesktopGrant.allCases.first(where: { !granted.contains($0) }) else {
+        guard let next = required.first(where: { !granted.contains($0) }) else {
             isRunning = false
             return .finish
         }
@@ -148,14 +148,16 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow?
     private var rows: [DesktopGrant: NSButton] = [:]
     private var flow = DesktopSetupFlow()
-    private var continueButton: NSButton?
+    private var errorMessage: NSTextField?
+    private var actions: [NSButton] = []
+    private var opening = false
     private var completion: NSTextField?
     private var installed = false
     private var prompted: Set<DesktopGrant> = []
     private var timer: Timer?
 
     init(consumers: [(DesktopConsumer, URL)], catalog: [String: String] = desktopCatalog()) {
-        self.consumers = consumers
+        self.consumers = Array(consumers.prefix(1))
         self.catalog = catalog
     }
 
@@ -235,17 +237,24 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.bezelStyle = .rounded
             return button
         }
-        let next = NSButton(title: text("launcher.continue"), target: self, action: #selector(startSetup))
-        next.bezelStyle = .rounded
-        next.controlSize = .large
-        next.keyEquivalent = "\r"
-        continueButton = next
+        actions = buttons
+        buttons.first?.keyEquivalent = "\r"
+        let restart = label(text("launcher.restart"), style: .footnote, secondary: true)
+        restart.isHidden = true
+        if let (consumer, url) = consumers.first, consumer.id == "code", runningDesktopConsumer(consumer, url) != nil {
+            restart.isHidden = false
+            let apply = NSButton(title: text("launcher.apply"), target: self, action: #selector(applyChanges))
+            apply.bezelStyle = .rounded
+            actions.append(apply)
+        }
+        let failure = label(text("launcher.failed"), style: .footnote)
+        failure.isHidden = true
+        errorMessage = failure
         let done = label(text("launcher.complete"), style: .headline)
         done.isHidden = true
         completion = done
-        let actions = stack([next] + buttons, orientation: .horizontal, spacing: 8)
-        let restart = label(text("launcher.restart"), style: .footnote, secondary: true)
-        let footer = stack([done, restart, actions], spacing: 8)
+        let controls = stack(actions, orientation: .horizontal, spacing: 8)
+        let footer = stack([done, restart, failure, controls], spacing: 8)
         let divider = NSBox()
         divider.boxType = .separator
         let content = stack([header, permissions, divider, footer], spacing: 16)
@@ -260,6 +269,7 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
             divider.widthAnchor.constraint(equalTo: permissions.widthAnchor),
             footer.widthAnchor.constraint(equalTo: permissions.widthAnchor),
             restart.widthAnchor.constraint(equalTo: footer.widthAnchor),
+            failure.widthAnchor.constraint(equalTo: footer.widthAnchor),
         ] + steps.map { $0.widthAnchor.constraint(equalTo: timeline.widthAnchor) })
         return content
     }
@@ -295,19 +305,19 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let complete = installed && granted.count == DesktopGrant.allCases.count
         completion?.isHidden = !complete
-        switch flow.advance(installed: installed, granted: granted) {
+        switch flow.advance(installed: installed, granted: granted, required: [.accessibility]) {
         case .reveal: reveal()
         case .open(let grant): openPermission(grant)
         case .finish:
             window?.level = .normal
             window?.collectionBehavior = []
+            launch(restart: false)
         case nil: break
         }
-        continueButton?.isHidden = complete
-        continueButton?.isEnabled = !flow.isRunning
+
     }
 
-    @objc private func startSetup() {
+    private func startSetup() {
         guard let window else { return }
         if let screen = window.screen ?? NSScreen.main {
             let frame = screen.visibleFrame
@@ -339,12 +349,30 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func open(_ sender: NSButton) {
-        guard consumers.indices.contains(sender.tag) else { return }
-        sender.isEnabled = false
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        NSWorkspace.shared.openApplication(at: consumers[sender.tag].1, configuration: configuration) { _, error in
-            DispatchQueue.main.async { if error == nil { NSApp.terminate(nil) } else { sender.isEnabled = true } }
+        guard !opening else { return }
+        if installed && DesktopGrant.accessibility.granted { launch(restart: false) }
+        else { startSetup() }
+    }
+
+    @objc private func applyChanges() {
+        flow = DesktopSetupFlow()
+        window?.level = .normal
+        window?.collectionBehavior = []
+        launch(restart: true)
+    }
+
+    private func launch(restart: Bool) {
+        guard !opening, let (consumer, url) = consumers.first else { return }
+        opening = true
+        errorMessage?.isHidden = true
+        actions.forEach { $0.isEnabled = false }
+        window?.standardWindowButton(.closeButton)?.isEnabled = false
+        openDesktopConsumer(consumer, url, restart: restart) { success in
+            if success { NSApp.terminate(nil); return }
+            self.opening = false
+            self.actions.forEach { $0.isEnabled = true }
+            self.window?.standardWindowButton(.closeButton)?.isEnabled = true
+            self.errorMessage?.isHidden = false
         }
     }
 
@@ -354,8 +382,39 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
+func runningDesktopConsumer(_ consumer: DesktopConsumer, _ url: URL) -> NSRunningApplication? {
+    NSRunningApplication.runningApplications(withBundleIdentifier: consumer.bundleIdentifier).first {
+        $0.bundleURL?.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path && !$0.isTerminated
+    }
+}
+
+func openDesktopConsumer(_ consumer: DesktopConsumer, _ url: URL, restart: Bool, completion: @escaping (Bool) -> Void) {
+    func open() {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
+            DispatchQueue.main.async { completion(app != nil && error == nil) }
+        }
+    }
+    guard restart, let running = runningDesktopConsumer(consumer, url) else { open(); return }
+    guard running.terminate() else { completion(false); return }
+    let deadline = ProcessInfo.processInfo.systemUptime + 60
+    Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { timer in
+        if running.isTerminated {
+            timer.invalidate()
+            open()
+        } else if ProcessInfo.processInfo.systemUptime >= deadline {
+            timer.invalidate()
+            completion(false)
+        }
+    }
+}
+
 func runDesktopLauncher() -> Never {
-    let consumers = installedDesktopConsumers(in: desktopApplicationDirectories()) { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    var consumers = installedDesktopConsumers(in: desktopApplicationDirectories()) { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    if let host = desktopHostApp(Bundle.main.bundleURL), let owner = desktopConsumers.first(where: { $0.bundleIdentifier == bundleIdentifier(host) }) {
+        consumers = [(owner, host)]
+    }
     if consumers.isEmpty {
         NSWorkspace.shared.open(desktopDownloadURL)
         exit(0)
