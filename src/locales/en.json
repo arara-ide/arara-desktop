@@ -15,9 +15,10 @@
   "launcher.move.host": "Move the app that contains Arara Desktop, then reopen it.",
   "launcher.accessibility.allow": "Open Accessibility settings",
   "launcher.screen.allow": "Open Screen Recording settings",
-  "launcher.continue": "Continue",
   "launcher.complete": "Permissions configured",
-  "launcher.restart": "Some changes require a restart to take effect.",
+  "launcher.restart": "Apply changes quits and reopens Arara Code. Save your work first.",
   "launcher.accessibility.allowed": "Accessibility allowed",
-  "launcher.screen.allowed": "Screen Recording allowed"
+  "launcher.screen.allowed": "Screen Recording allowed",
+  "launcher.apply": "Apply changes",
+  "launcher.failed": "Could not open or restart the app. Try again."
 }

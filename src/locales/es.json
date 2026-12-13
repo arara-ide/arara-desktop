@@ -15,9 +15,10 @@
   "launcher.move.host": "Mueve la app que contiene Arara Desktop y vuelve a abrirla.",
   "launcher.accessibility.allow": "Abrir ajustes de Accesibilidad",
   "launcher.screen.allow": "Abrir ajustes de Grabación de pantalla",
-  "launcher.continue": "Continuar",
   "launcher.complete": "Permisos configurados",
-  "launcher.restart": "Reinicia para que algunos cambios surtan efecto.",
+  "launcher.restart": "Aplicar cambios cierra y vuelve a abrir Arara Code. Guarda tu trabajo antes.",
   "launcher.accessibility.allowed": "Accesibilidad permitida",
-  "launcher.screen.allowed": "Grabación de pantalla permitida"
+  "launcher.screen.allowed": "Grabación de pantalla permitida",
+  "launcher.apply": "Aplicar cambios",
+  "launcher.failed": "No se pudo abrir o reiniciar la aplicación. Inténtalo de nuevo."
 }
