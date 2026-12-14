@@ -15,7 +15,7 @@ switch arguments[1] {
 case "restart":
     _ = NSApplication.shared
     let target = URL(fileURLWithPath: arguments[2])
-    let consumer = DesktopConsumer(id: "code", bundleIdentifier: arguments[3], label: "launcher.code")
+    let consumer = DesktopConsumer(id: "code", bundleIdentifier: arguments[3], label: "launcher.code", screenDetail: "launcher.screen.code")
     openDesktopConsumer(consumer, target, restart: false) { started in
         guard started, let first = runningDesktopConsumer(consumer, target) else { exit(3) }
         let launcher = DesktopLauncher(consumers: [(consumer, target)])
@@ -80,7 +80,7 @@ case "actions":
     print(titles(launcher.contentView(installed: true, embedded: true)).joined(separator: ","))
 case "layout":
     let catalog = desktopCatalog(URL(fileURLWithPath: arguments[2]), languages: [arguments[3]])
-    let launcher = DesktopLauncher(consumers: [], catalog: catalog)
+    let launcher = DesktopLauncher(consumers: desktopConsumers.filter { arguments.count > 5 && $0.id == arguments[5] }.map { ($0, URL(fileURLWithPath: "/tmp")) }, catalog: catalog)
     let content = launcher.contentView(installed: arguments[4] == "installed", embedded: arguments[4] == "embedded")
     func labels(_ view: NSView) -> [String] {
         if let field = view as? NSTextField { return [field.stringValue] }
@@ -173,13 +173,15 @@ describe.runIf(process.platform === 'darwin')('desktop launcher', () => {
       const catalog = JSON.parse(readFileSync(join(locales, `${language}.json`), 'utf8'));
       expect(run('actions', locales, language)).toBe(catalog['launcher.code']);
       for (const [location, move] of [['installed'], ['standalone', 'launcher.move'], ['embedded', 'launcher.move.host']]) {
-        const labels = run('layout', locales, language, location).split('\n');
-        expect(labels).toEqual([
-          'desktop.name', 'launcher.summary',
-          ...(move ? ['launcher.install', move] : []),
-          'launcher.accessibility', 'launcher.accessibility.detail',
-          'launcher.screen', 'launcher.screen.detail', 'launcher.update', 'launcher.complete', 'launcher.restart', 'launcher.failed',
-        ].map(key => catalog[key]));
+        for (const [consumer, screen] of [[undefined, 'launcher.screen.detail'], ['code', 'launcher.screen.code'], ['vibes', 'launcher.screen.vibes']]) {
+          const labels = run('layout', locales, language, location, ...(consumer ? [consumer] : [])).split('\n');
+          expect(labels).toEqual([
+            'desktop.name', 'launcher.summary',
+            ...(move ? ['launcher.install', move] : []),
+            'launcher.accessibility', 'launcher.accessibility.detail',
+            'launcher.screen', screen, 'launcher.update', 'launcher.complete', 'launcher.restart', 'launcher.failed',
+          ].map(key => catalog[key]));
+        }
       }
     }
   });

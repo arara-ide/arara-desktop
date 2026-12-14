@@ -28,7 +28,7 @@ npm run build
 npm run test:native
 ```
 
-No macOS, o Arara Desktop é o único app que recebe Acessibilidade e Gravação da Tela. Consumidores iniciam o helper com `--disclaim`: ele se reexecuta com `responsibility_spawnattrs_setdisclaim`, no mesmo PID e com os mesmos pipes, e o sistema deixa de atribuir as permissões ao app que o iniciou. `status.responsible` informa `self`, `host` ou `unknown`.
+No macOS, o Arara Desktop recebe Acessibilidade. Gravação da Tela é liberada no app que o contém (Arara Code ou Arara Vibes), e o passo do Launcher indica qual ativar. Consumidores iniciam o helper com `--disclaim`: ele se reexecuta com `responsibility_spawnattrs_setdisclaim`, no mesmo PID e com os mesmos pipes, e o sistema deixa de atribuir as permissões ao app que o iniciou. `status.responsible` informa `self`, `host` ou `unknown`.
 
 Aberto pelo Finder ou com `--permissions`, o app mostra uma janela com as duas permissões (o primeiro clique em Permitir usa o pedido do sistema; os seguintes abrem o painel) e um botão para cada consumidor instalado, Arara Code e/ou Arara Vibes. Sem nenhum deles, abre `https://code.app.br`. Mova o bundle para Aplicativos antes de conceder; o Arara Code instala uma cópia em `Arara Code.app/Contents/Helpers/Arara Desktop.app`, que vale como instalada quando o Arara Code está em Aplicativos e continua aparecendo como "Arara Desktop" nas permissões graças ao `--disclaim`. Áudio e acesso para ignorar o seletor de janela privada não são necessários. Se uma atualização invalidar a autorização mesmo com a chave ativa, remova só a entrada antiga do Arara Desktop, clique em Permitir de novo na janela e reabra o consumidor. Não apague o banco de permissões.
 

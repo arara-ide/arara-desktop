@@ -5,11 +5,12 @@ struct DesktopConsumer {
     let id: String
     let bundleIdentifier: String
     let label: String
+    let screenDetail: String
 }
 
 let desktopConsumers = [
-    DesktopConsumer(id: "code", bundleIdentifier: "com.arara.code", label: "launcher.code"),
-    DesktopConsumer(id: "vibes", bundleIdentifier: "br.app.code.arara.vibes", label: "launcher.vibes"),
+    DesktopConsumer(id: "code", bundleIdentifier: "com.arara.code", label: "launcher.code", screenDetail: "launcher.screen.code"),
+    DesktopConsumer(id: "vibes", bundleIdentifier: "br.app.code.arara.vibes", label: "launcher.vibes", screenDetail: "launcher.screen.vibes"),
 ]
 let desktopDownloadURL = URL(string: "https://code.app.br")!
 
@@ -207,7 +208,8 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let button = stepButton(grant.allow, action: #selector(allow(_:)))
         button.tag = grant.rawValue
         rows[grant] = button
-        return step(grant.title, detail: grant.detail, action: button, position: position, count: count)
+        let detail = grant == .screen ? consumers.first?.0.screenDetail ?? grant.detail : grant.detail
+        return step(grant.title, detail: detail, action: button, position: position, count: count)
     }
 
     func contentView(installed: Bool, embedded: Bool) -> NSStackView {
