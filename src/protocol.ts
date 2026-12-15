@@ -1,15 +1,18 @@
 export const VERSION = 1;
-export const ACTIONS = ['status', 'setup', 'window_info', 'list_windows', 'focus_window', 'take_snapshot', 'read', 'act', 'take_screenshot', 'input', 'launch_app', 'stop'] as const;
+export const ACTIONS = ['status', 'setup', 'window_info', 'list_windows', 'focus_window', 'take_snapshot', 'read', 'act', 'take_screenshot', 'input', 'batch', 'launch_app', 'stop'] as const;
+export const BATCH_STEP_ACTIONS = ['act', 'input', 'wait'] as const;
+export const BATCH_LIMIT = 20;
 export type NativeAction = typeof ACTIONS[number];
 export interface NativeRequest {
   version: 1; action: NativeAction; application?: string; windowId?: string; uid?: string;
   frameId?: string; operation?: string; value?: string; x?: number; y?: number;
-  dx?: number; dy?: number; durationMs?: number; button?: 'left' | 'right' | 'middle'; keys?: string[]; limit?: number; offset?: number;
+  dx?: number; dy?: number; durationMs?: number; button?: 'left' | 'right' | 'middle'; keys?: string[]; limit?: number; offset?: number; steps?: BatchStep[];
 }
+export type BatchStep = Omit<NativeRequest, 'version' | 'action' | 'windowId' | 'steps'> & { action: typeof BATCH_STEP_ACTIONS[number] };
 export function validateRequest(value: unknown): NativeRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_request');
   const input = value as Record<string, unknown>;
-  const allowed = new Set(['version', 'action', 'application', 'windowId', 'uid', 'frameId', 'operation', 'value', 'x', 'y', 'dx', 'dy', 'durationMs', 'button', 'keys', 'limit', 'offset']);
+  const allowed = new Set(['version', 'action', 'application', 'windowId', 'uid', 'frameId', 'operation', 'value', 'x', 'y', 'dx', 'dy', 'durationMs', 'button', 'keys', 'limit', 'offset', 'steps']);
   if (input.version !== VERSION || !ACTIONS.includes(input.action as NativeAction) || Object.keys(input).some(key => !allowed.has(key))) throw new Error('invalid_request');
   for (const key of ['application', 'windowId', 'uid', 'frameId', 'operation', 'value', 'button']) if (input[key] !== undefined && (typeof input[key] !== 'string' || (input[key] as string).length > (key === 'value' ? 8000 : 200))) throw new Error('invalid_request');
   for (const key of ['x', 'y', 'dx', 'dy', 'durationMs', 'limit', 'offset']) if (input[key] !== undefined && (typeof input[key] !== 'number' || !Number.isFinite(input[key]))) throw new Error('invalid_request');
@@ -24,8 +27,24 @@ export function validateRequest(value: unknown): NativeRequest {
     if (input.operation === 'scroll' && (!Number.isInteger(input.dx ?? 0) || !Number.isInteger(input.dy ?? 0) || !(input.dx || input.dy))) throw new Error('invalid_request');
     if (input.button !== undefined && !['left', 'right', 'middle'].includes(String(input.button))) throw new Error('invalid_request');
   }
+  if (input.action === 'batch') validateSteps(input);
+  else if (input.steps !== undefined) throw new Error('invalid_request');
   if (input.action === 'launch_app' && !input.application) throw new Error('invalid_request');
   if (!['status', 'setup', 'list_windows', 'launch_app', 'stop'].includes(String(input.action)) && !input.windowId) throw new Error('invalid_request');
   if (['act', 'read'].includes(String(input.action)) && !input.uid) throw new Error('invalid_request');
   return input as unknown as NativeRequest;
+}
+function validateSteps(input: Record<string, unknown>) {
+  const steps = input.steps;
+  if (!Array.isArray(steps) || !steps.length || steps.length > BATCH_LIMIT) throw new Error('invalid_request');
+  for (const step of steps) {
+    if (!step || typeof step !== 'object' || Array.isArray(step) || 'windowId' in step || 'steps' in step) throw new Error('invalid_request');
+    const { action, ...rest } = step as Record<string, unknown>;
+    if (!BATCH_STEP_ACTIONS.includes(action as typeof BATCH_STEP_ACTIONS[number])) throw new Error('invalid_request');
+    if (action === 'wait') {
+      if (Object.keys(rest).some(key => key !== 'durationMs') || !Number.isInteger(rest.durationMs) || Number(rest.durationMs) < 0 || Number(rest.durationMs) > 2000) throw new Error('invalid_request');
+      continue;
+    }
+    validateRequest({ ...rest, version: VERSION, action, windowId: input.windowId });
+  }
 }

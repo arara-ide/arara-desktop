@@ -22,5 +22,6 @@
   "launcher.accessibility.allowed": "Accessibility allowed",
   "launcher.screen.allowed": "Screen Recording allowed",
   "launcher.apply": "Apply changes",
-  "launcher.failed": "Could not open or restart the app. Try again."
+  "launcher.failed": "Could not open or restart the app. Try again.",
+  "control.notice": "Arara is controlling this computer"
 }

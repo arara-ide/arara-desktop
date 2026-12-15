@@ -28,7 +28,10 @@ var windows: [String: WindowRef] = [:]
 var elements: [String: ElementRef] = [:]
 var previousElements: [String: ElementRef] = [:]
 
+var batching = false
+
 func invalidateElements() {
+    if batching { return }
     if !elements.isEmpty { previousElements = elements }
     elements.removeAll()
 }
@@ -208,34 +211,60 @@ func window(_ id: String) throws -> WindowRef {
     return ref
 }
 
+let snapshotAttributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXValueAttribute, kAXEnabledAttribute, kAXChildrenAttribute, "AXProtectedContent"] as CFArray
+
+func snapshotValues(_ element: AXUIElement) -> [AnyObject?] {
+    var raw: CFArray?
+    guard AXUIElementCopyMultipleAttributeValues(element, snapshotAttributes, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success, let values = raw as [AnyObject]? else { return Array(repeating: nil, count: CFArrayGetCount(snapshotAttributes)) }
+    return values.map { value in CFGetTypeID(value) == AXValueGetTypeID() && AXValueGetType(value as! AXValue) == .axError ? nil : value }
+}
+
+struct ElementIndex {
+    private var buckets: [CFHashCode: [(AXUIElement, String)]] = [:]
+    mutating func insert(_ element: AXUIElement, _ key: String = "") -> Bool {
+        let hash = CFHash(element)
+        if buckets[hash]?.contains(where: { CFEqual($0.0, element) }) == true { return false }
+        buckets[hash, default: []].append((element, key))
+        return true
+    }
+    func key(_ element: AXUIElement) -> String? { buckets[CFHash(element)]?.first(where: { CFEqual($0.0, element) })?.1 }
+}
+
 func snapshot(_ id: String) throws -> [String: Any] {
     let ref = try window(id)
     let inputFrameId = rememberFrame(id, bounds: try bounds(ref), visual: false)
     guard let element = ref.element else { return ["windowId": id, "nodes": [], "truncated": false, "accessibility": false, "inputFrameId": inputFrameId] }
+    var known = ElementIndex()
+    for (uid, item) in elements.isEmpty ? previousElements : elements where item.window == id { _ = known.insert(item.element, uid) }
     var queue = [(element, 0)]
+    var head = 0
     var nodes: [[String: Any]] = []
-    var visited: [AXUIElement] = []
+    var visited = ElementIndex()
+    var visitedCount = 0
     var retained: [String: ElementRef] = [:]
     let start = Date()
     var truncated = false
-    while !queue.isEmpty {
-        if visited.count >= 600 || nodes.count >= 100 || Date().timeIntervalSince(start) > 3 { truncated = true; break }
-        let (element, depth) = queue.removeFirst()
-        if visited.contains(where: { CFEqual($0, element) }) { continue }
-        visited.append(element)
-        if secure(element) { continue }
-        let role = string(element, kAXRoleAttribute)
-        let name = label(element)
-        let actions = operations(element)
-        if !role.isEmpty && (!name.isEmpty || !actions.isEmpty || role == kAXStaticTextRole || role == kAXTextAreaRole) {
-            let known = elements.isEmpty ? previousElements : elements
-            let uid = known.first(where: { $0.value.window == id && CFEqual($0.value.element, element) })?.key ?? UUID().uuidString
+    while head < queue.count {
+        if visitedCount >= 600 || nodes.count >= 100 || Date().timeIntervalSince(start) > 3 { truncated = true; break }
+        let (element, depth) = queue[head]
+        head += 1
+        guard visited.insert(element) else { continue }
+        visitedCount += 1
+        let values = snapshotValues(element)
+        let text = { (index: Int) in (values[index] as? String) ?? "" }
+        let role = text(0)
+        if role.contains("Secure") || text(1).contains("Secure") || (values[8] as? Bool) == true { continue }
+        let name = [2, 3, 4].map(text).first(where: { !$0.isEmpty }).map { String($0.prefix(160)) } ?? ""
+        let interesting = !role.isEmpty
+        let actions = interesting ? operations(element) : []
+        if interesting && (!name.isEmpty || !actions.isEmpty || role == kAXStaticTextRole || role == kAXTextAreaRole) {
+            let uid = known.key(element) ?? UUID().uuidString
             retained[uid] = ElementRef(window: id, element: element, role: role, name: name)
-            var node: [String: Any] = ["uid": uid, "role": role, "name": name, "enabled": (attribute(element, kAXEnabledAttribute) as? Bool) ?? true, "operations": actions]
-            if let value = attribute(element, kAXValueAttribute) as? String { node["value"] = String(value.prefix(240)) }
+            var node: [String: Any] = ["uid": uid, "role": role, "name": name, "enabled": (values[6] as? Bool) ?? true, "operations": actions]
+            if let value = values[5] as? String { node["value"] = String(value.prefix(240)) }
             nodes.append(node)
         }
-        if let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement], !children.isEmpty {
+        if let children = values[7] as? [AXUIElement], !children.isEmpty {
             if depth >= 12 { truncated = true }
             else {
                 if children.count > 100 { truncated = true }
@@ -290,7 +319,7 @@ func act(_ request: [String: Any]) throws -> [String: Any] {
     }
     guard result == .success else { throw DesktopFailure(code: "failed") }
     invalidateElements()
-    frames.removeAll()
+    if !batching { frames.removeAll() }
     return ["performed": operation, "verified": false]
 }
 
@@ -322,14 +351,15 @@ func screenshot(_ request: [String: Any]) throws -> [String: Any] {
     let factor = min(1.0, 1280.0 / Double(image.width))
     let width = max(1, Int(Double(image.width) * factor))
     let height = max(1, Int(Double(image.height) * factor))
-    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw DesktopFailure(code: "failed") }
+    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw DesktopFailure(code: "failed") }
     context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    context.interpolationQuality = .medium
     let data = NSMutableData()
-    guard let resized = context.makeImage(), let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { throw DesktopFailure(code: "failed") }
-    CGImageDestinationAddImage(destination, resized, nil)
+    guard let resized = context.makeImage(), let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { throw DesktopFailure(code: "failed") }
+    CGImageDestinationAddImage(destination, resized, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
     guard CGImageDestinationFinalize(destination), data.length < 4000000 else { throw DesktopFailure(code: "failed") }
     let frameId = rememberFrame(id, bounds: rect, visual: true)
-    return ["frameId": frameId, "windowId": id, "width": width, "height": height, "coordinateWidth": rect.width, "coordinateHeight": rect.height, "images": [["data": data.base64EncodedString(), "mimeType": "image/png"]]]
+    return ["frameId": frameId, "windowId": id, "width": width, "height": height, "coordinateWidth": rect.width, "coordinateHeight": rect.height, "images": [["data": data.base64EncodedString(), "mimeType": "image/jpeg"]]]
 }
 
 let keyCodes: [String: CGKeyCode] = ["A": 0, "S": 1, "D": 2, "F": 3, "H": 4, "G": 5, "Z": 6, "X": 7, "C": 8, "V": 9, "B": 11, "Q": 12, "W": 13, "E": 14, "R": 15, "Y": 16, "T": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29, "O": 31, "U": 32, "I": 34, "P": 35, "L": 37, "J": 38, "K": 40, "N": 45, "M": 46, "ENTER": 36, "TAB": 48, "SPACE": 49, "BACKSPACE": 51, "ESCAPE": 53, "META": 55, "SHIFT": 56, "ALT": 58, "CTRL": 59, "LEFT": 123, "RIGHT": 124, "DOWN": 125, "UP": 126]
@@ -383,7 +413,7 @@ func input(_ request: [String: Any]) throws -> [String: Any] {
     let duration = request["durationMs"] as? Int ?? 0
     guard duration >= 0 && duration <= 5000 else { throw DesktopFailure(code: "unsupported") }
     guard !isCancelled() else { throw DesktopFailure(code: "cancelled") }
-    defer { releaseInput(); frames.removeAll(); invalidateElements() }
+    defer { releaseInput(); if !batching { frames.removeAll() }; invalidateElements() }
     if operation == "move" || operation == "click" {
         guard let x = request["x"] as? Double, let y = request["y"] as? Double, x.isFinite, y.isFinite, x >= 0, y >= 0, x < frame.bounds.width, y < frame.bounds.height else { throw DesktopFailure(code: "unsupported") }
         let point = CGPoint(x: frame.bounds.minX + x, y: frame.bounds.minY + y)
@@ -477,24 +507,56 @@ func input(_ request: [String: Any]) throws -> [String: Any] {
     return ["performed": operation, "released": true, "verified": false]
 }
 
+func batch(_ request: [String: Any]) throws -> [String: Any] {
+    guard let steps = request["steps"] as? [[String: Any]], !steps.isEmpty, steps.count <= 20 else { throw DesktopFailure(code: "unsupported") }
+    let windowId = request["windowId"] as? String ?? ""
+    batching = true
+    defer { batching = false; frames.removeAll(); invalidateElements() }
+    var results: [[String: Any]] = []
+    for (index, raw) in steps.enumerated() {
+        var step = raw
+        step["windowId"] = windowId
+        let action = step["action"] as? String ?? ""
+        do {
+            guard !isCancelled() else { throw DesktopFailure(code: "cancelled") }
+            switch action {
+            case "act": results.append(try act(step))
+            case "input": results.append(try input(step))
+            case "wait":
+                let duration = step["durationMs"] as? Int ?? 0
+                guard duration >= 0 && duration <= 2000 else { throw DesktopFailure(code: "unsupported") }
+                let deadline = Date().addingTimeInterval(Double(duration) / 1000)
+                while Date() < deadline { guard !isCancelled() else { throw DesktopFailure(code: "cancelled") }; Thread.sleep(forTimeInterval: 0.01) }
+                results.append(["waited": duration])
+            default: throw DesktopFailure(code: "unsupported")
+            }
+        } catch let error as DesktopFailure {
+            return ["completed": index, "results": results, "failedStep": index, "error": error.code, "verified": false]
+        }
+    }
+    return ["completed": steps.count, "results": results, "verified": false]
+}
+
 func execute(_ request: [String: Any]) throws -> [String: Any] {
     guard request["version"] as? Int == 1 else { throw DesktopFailure(code: "unsupported") }
     let action = request["action"] as? String ?? ""
     if action == "status" {
         let locked = sessionLocked()
-        var status: [String: Any] = ["appVersion": appVersion, "platform": "darwin", "accessibility": AXIsProcessTrusted(), "actions": ["list_windows", "focus_window", "take_snapshot", "read", "act", "take_screenshot", "input", "launch_app", "stop"], "screenshots": CGPreflightScreenCaptureAccess(), "input": AXIsProcessTrusted() && !locked, "sessionLocked": locked, "audio": false, "responsible": desktopResponsibility()]
+        var status: [String: Any] = ["appVersion": appVersion, "platform": "darwin", "accessibility": AXIsProcessTrusted(), "actions": ["list_windows", "focus_window", "take_snapshot", "read", "act", "take_screenshot", "input", "batch", "launch_app", "stop"], "screenshots": CGPreflightScreenCaptureAccess(), "input": AXIsProcessTrusted() && !locked, "sessionLocked": locked, "audio": false, "responsible": desktopResponsibility()]
         if let url = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!), let identifier = Bundle(url: url)?.bundleIdentifier { status["defaultBrowser"] = identifier }
         return status
     }
-    if action == "stop" { releaseInput(); frames.removeAll(); DesktopFeedback.shared.stop(); return ["stopped": true] }
-    if ["input", "act", "focus_window"].contains(action) && sessionLocked() { throw DesktopFailure(code: "session_locked") }
+    if action == "stop" { releaseInput(); frames.removeAll(); DesktopFeedback.shared.stop(); ControlNotice.shared.hide(wait: true); return ["stopped": true] }
+    if ["input", "act", "batch", "focus_window"].contains(action) && sessionLocked() { throw DesktopFailure(code: "session_locked") }
     guard AXIsProcessTrusted() else { throw DesktopFailure(code: "permission") }
+    if ["input", "act", "batch"].contains(action) { ControlNotice.shared.show() }
     switch action {
     case "window_info":
         let ref = try window(request["windowId"] as? String ?? "")
         return windowMetadata(ref)
     case "take_screenshot": return try screenshot(request)
     case "input": return try input(request)
+    case "batch": return try batch(request)
     case "launch_app":
         guard let identifier = request["application"] as? String, !blockedApps.contains(identifier), let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else { throw DesktopFailure(code: "unsupported") }
         let configuration = NSWorkspace.OpenConfiguration()
@@ -577,6 +639,7 @@ while let line = readLine() {
 cancelInput()
 requests.waitUntilAllOperationsAreFinished()
 releaseInput()
+ControlNotice.shared.hide(wait: true)
 DispatchQueue.main.async { exit(0) }
 }
 RunLoop.main.run()

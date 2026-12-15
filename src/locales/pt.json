@@ -22,5 +22,6 @@
   "launcher.accessibility.allowed": "Acessibilidade permitida",
   "launcher.screen.allowed": "Gravação da Tela permitida",
   "launcher.apply": "Aplicar alterações",
-  "launcher.failed": "Não foi possível abrir ou reiniciar o app. Tente novamente."
+  "launcher.failed": "Não foi possível abrir ou reiniciar o app. Tente novamente.",
+  "control.notice": "Arara está controlando este computador"
 }

@@ -1,11 +1,12 @@
 import Foundation
 import CoreGraphics
 
+let noticeLevel = Int(CGWindowLevelForKey(.screenSaverWindow)) - 1
 let pid = Int(CommandLine.arguments.dropFirst().first ?? "") ?? -1
 let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
 let visible = windows.filter {
     ($0[kCGWindowOwnerPID as String] as? NSNumber)?.intValue == pid
-        && (($0[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0) >= 1000
+        && (CommandLine.arguments.contains("--notice") ? (($0[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0) == noticeLevel : (($0[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0) >= 1000)
         && (($0[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 0) > 0
 }
 if CommandLine.arguments.contains("--ink") || CommandLine.arguments.contains("--position") {

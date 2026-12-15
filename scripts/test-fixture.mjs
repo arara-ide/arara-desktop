@@ -82,7 +82,8 @@ try {
   }
   console.log(canvas ? 'PASS native canvas target discovery' : 'PASS native semantic flow');
   const frame = ok(await call({ action: 'take_screenshot', windowId }));
-  assert.equal(Buffer.from(frame.images[0].data, 'base64').subarray(1, 4).toString(), 'PNG');
+  assert.equal(frame.images[0].mimeType, 'image/jpeg');
+  assert.equal(Buffer.from(frame.images[0].data, 'base64').subarray(0, 3).toString('hex'), 'ffd8ff');
   ok(await call({ action: 'input', windowId, frameId: frame.frameId, operation: 'click', x: Math.round(frame.coordinateWidth * 0.6), y: Math.round(frame.coordinateHeight * 0.8), durationMs: 300 }));
   await sleep(100);
   console.log('PASS native mouse hold completed');
@@ -93,6 +94,8 @@ try {
   if (canvas && process.platform === 'darwin') {
     const visibleFeedback = () => Number(spawnSync(feedbackProbe, [String(native.pid)], { encoding: 'utf8' }).stdout.trim());
     assert.equal(visibleFeedback(), 1, 'The real native cursor overlay must be visible after a click');
+    const visibleNotice = () => Number(spawnSync(feedbackProbe, [String(native.pid), '--notice'], { encoding: 'utf8' }).stdout.trim());
+    assert.equal(visibleNotice(), 1, 'The control notice must be visible while Arara controls the computer');
     const cursorPixels = Number(spawnSync(feedbackProbe, [String(native.pid), '--ink'], { encoding: 'utf8' }).stdout.trim());
     assert.ok(cursorPixels > 20 && cursorPixels < 10000, `The transparent overlay must render the original cursor pixels: ${cursorPixels}`);
     const motionFrame = ok(await call({ action: 'take_screenshot', windowId }));
@@ -121,11 +124,13 @@ try {
     assert.ok(events.some(event => event.kind === 'key_chord'), 'Command-Shift-G must reach the app as a modified shortcut');
     await sleep(10500);
     assert.equal(visibleFeedback(), 0, 'The cursor overlay must fade out after ten seconds without movement');
+    assert.equal(visibleNotice(), 1, 'The control notice must stay until the control ends');
     const moveFrame = ok(await call({ action: 'take_screenshot', windowId }));
     ok(await call({ action: 'input', windowId, frameId: moveFrame.frameId, operation: 'move', x: Math.round(moveFrame.coordinateWidth / 2), y: Math.round(moveFrame.coordinateHeight / 2) }));
     assert.equal(visibleFeedback(), 1);
     ok(await call({ action: 'stop' }));
     assert.equal(visibleFeedback(), 0, 'Stopping the turn must finish the cursor fade');
+    assert.equal(visibleNotice(), 0, 'Stopping the turn must finish the control notice fade');
     const refreshed = ok(await call({ action: 'list_windows', application })).windows.find(window => window.title === 'Arara Desktop Fixture');
     assert.ok(refreshed);
     windowId = refreshed.windowId;

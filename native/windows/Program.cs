@@ -17,6 +17,7 @@ internal static class Program
     private static readonly Dictionary<string, Target> Windows = [];
     private static readonly Dictionary<string, Node> Nodes = [];
     private static readonly Dictionary<string, Frame> Frames = [];
+    private static bool Batching;
     private static readonly HashSet<ushort> Keys = [];
     private static readonly HashSet<string> Buttons = [];
     private static readonly BlockingCollection<(string Line, int Generation)> Requests = new(16);
@@ -353,13 +354,13 @@ internal static class Program
             }
             return new { performed = operation, released = true, verified = false };
         }
-        finally { ReleaseInput(); Frames.Clear(); Nodes.Clear(); }
+        finally { ReleaseInput(); if (!Batching) { Frames.Clear(); Nodes.Clear(); } }
     }
     private static object Execute(JsonElement request)
     {
         if (Number(request, "version") != 1) throw new DesktopFailure("unsupported");
         var action = String(request, "action");
-        if (action == "status") return new { appVersion = typeof(Program).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).Cast<System.Reflection.AssemblyInformationalVersionAttribute>().Single().InformationalVersion.Split('+')[0], platform = "win32", accessibility = Environment.UserInteractive, input = Environment.UserInteractive, screenshots = Environment.UserInteractive, audio = false, actions = new[] { "list_windows", "take_snapshot", "read", "act", "focus_window", "take_screenshot", "input", "launch_app", "stop" } };
+        if (action == "status") return new { appVersion = typeof(Program).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).Cast<System.Reflection.AssemblyInformationalVersionAttribute>().Single().InformationalVersion.Split('+')[0], platform = "win32", accessibility = Environment.UserInteractive, input = Environment.UserInteractive, screenshots = Environment.UserInteractive, audio = false, actions = new[] { "list_windows", "take_snapshot", "read", "act", "focus_window", "take_screenshot", "input", "batch", "launch_app", "stop" } };
         if (action == "stop") { ReleaseInput(); Frames.Clear(); return new { stopped = true }; }
         if (action == "list_windows") return ListWindows(request);
         if (action == "launch_app")
@@ -374,6 +375,7 @@ internal static class Program
         if (action == "take_snapshot") return Snapshot(id);
         if (action == "take_screenshot") return Screenshot(id);
         if (action == "input") return Input(request);
+        if (action == "batch") return Batch(request, id);
         var node = TargetNode(request);
         if (action == "read")
         {
@@ -382,6 +384,10 @@ internal static class Program
             return new { value = text.Substring(offset, Math.Min(count, text.Length - offset)), offset, truncated = offset + count < text.Length };
         }
         if (action != "act") throw new DesktopFailure("unsupported");
+        return Act(request, target, node);
+    }
+    private static object Act(JsonElement request, Target target, Node node)
+    {
         FocusCheck(target);
         switch (String(request, "operation"))
         {
@@ -390,7 +396,45 @@ internal static class Program
             case "focus": node.Element.SetFocus(); break;
             default: throw new DesktopFailure("unsupported");
         }
-        Nodes.Clear(); return new { performed = String(request, "operation"), verified = false };
+        if (!Batching) Nodes.Clear();
+        return new { performed = String(request, "operation"), verified = false };
+    }
+    private static object Batch(JsonElement request, string id)
+    {
+        if (!request.TryGetProperty("steps", out var steps) || steps.ValueKind != JsonValueKind.Array || steps.GetArrayLength() is < 1 or > 20) throw new DesktopFailure("unsupported");
+        var results = new List<object>();
+        Batching = true;
+        try
+        {
+            var index = 0;
+            foreach (var raw in steps.EnumerateArray())
+            {
+                try
+                {
+                    if (raw.ValueKind != JsonValueKind.Object) throw new DesktopFailure("unsupported");
+                    var fields = raw.EnumerateObject().ToDictionary(property => property.Name, property => property.Value.Clone());
+                    fields["windowId"] = JsonSerializer.SerializeToElement(id);
+                    var step = JsonSerializer.SerializeToElement(fields);
+                    if (ActiveGeneration != Volatile.Read(ref Generation)) throw new DesktopFailure("cancelled");
+                    switch (String(step, "action"))
+                    {
+                        case "act": results.Add(Act(step, Window(id), TargetNode(step))); break;
+                        case "input": results.Add(Input(step)); break;
+                        case "wait":
+                            var duration = Number(step, "durationMs", -1);
+                            if (duration is < 0 or > 2000) throw new DesktopFailure("unsupported");
+                            var deadline = DateTime.UtcNow.AddMilliseconds(duration);
+                            while (DateTime.UtcNow < deadline) { if (ActiveGeneration != Volatile.Read(ref Generation)) throw new DesktopFailure("cancelled"); Thread.Sleep(10); }
+                            results.Add(new { waited = duration }); break;
+                        default: throw new DesktopFailure("unsupported");
+                    }
+                }
+                catch (DesktopFailure error) { return new { completed = index, results, failedStep = index, error = error.Message, verified = false }; }
+                index++;
+            }
+            return new { completed = index, results, verified = false };
+        }
+        finally { Batching = false; Frames.Clear(); Nodes.Clear(); }
     }
 
     private delegate bool EnumWindowsCallback(IntPtr handle, IntPtr parameter);
