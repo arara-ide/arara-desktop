@@ -46,6 +46,7 @@ static int closed_input;
 static pthread_cond_t available = PTHREAD_COND_INITIALIZER;
 static char frame_id[40];
 static int frame_window = -1;
+static int batching = 0;
 static int visual_frame;
 static void *frame_foreground;
 static unsigned int frame_foreground_pid;
@@ -921,8 +922,10 @@ static const char *portal_input(Json request, int index, Rectangle box,
     g_usleep(10000);
   }
   release_input();
-  clear_nodes();
-  frame_window = -1;
+  if (!batching) {
+    clear_nodes();
+    frame_window = -1;
+  }
   if (error)
     return error;
   printf("{\"performed\":");
@@ -1055,8 +1058,10 @@ static const char *input(Json request, int index) {
     nanosleep(&delay, NULL);
   }
   release_input();
-  clear_nodes();
-  frame_window = -1;
+  if (!batching) {
+    clear_nodes();
+    frame_window = -1;
+  }
   if (error)
     return error;
   printf("{\"performed\":");
@@ -1064,6 +1069,8 @@ static const char *input(Json request, int index) {
   printf(",\"released\":true,\"verified\":false}");
   return NULL;
 }
+static const char *batch(Json request, int index);
+static const char *node_action(Json request, int index, const char *action);
 static const char *execute(Json request) {
   portal_poll();
   char action[200];
@@ -1073,6 +1080,7 @@ static const char *execute(Json request) {
   if (!strcmp(action, "status")) {
     printf("{\"appVersion\":\"%s\",\"platform\":\"linux\",\"accessibility\":%s,\"input\":%s,"
            "\"screenshots\":%s,\"audio\":false,\"session\":\"%s\","
+           "\"actions\":[\"list_windows\",\"focus_window\",\"take_snapshot\",\"read\",\"act\",\"take_screenshot\",\"input\",\"batch\",\"launch_app\",\"stop\"],"
            "\"portalAvailable\":%s,\"portalRequired\":%s,\"permissionPending\":%s}",
            ARARA_APP_VERSION, desktop_fn ? "true" : "false",
            display || portal_input_ready() ? "true" : "false",
@@ -1167,6 +1175,8 @@ static const char *execute(Json request) {
       return screenshot(index);
     if (!strcmp(action, "input"))
       return input(request, index);
+    if (!strcmp(action, "batch"))
+      return batch(request, index);
     return "unsupported";
   }
   if (display && !safe_window(windows[index].handle))
@@ -1242,6 +1252,11 @@ static const char *execute(Json request) {
     return screenshot(index);
   if (!strcmp(action, "input"))
     return input(request, index);
+  if (!strcmp(action, "batch"))
+    return batch(request, index);
+  return node_action(request, index, action);
+}
+static const char *node_action(Json request, int index, const char *action) {
   char uid[200];
   text(member(request, "uid"), uid, sizeof(uid));
   NodeRef *node = NULL;
@@ -1303,11 +1318,78 @@ static const char *execute(Json request) {
   }
   if (iface)
     unref_fn(iface);
-  clear_nodes();
+  if (!batching)
+    clear_nodes();
   if (!success)
     return "unsupported";
   printf("{\"performed\":");
   quoted(operation, 40);
+  printf(",\"verified\":false}");
+  return NULL;
+}
+static const char *batch(Json request, int index) {
+  Json steps = member(request, "steps");
+  const char *p = skip_space(steps.start);
+  if (*p != '[')
+    return "unsupported";
+  p = skip_space(p + 1);
+  if (*p == ']')
+    return "unsupported";
+  int count = 0;
+  const char *error = NULL;
+  batching = 1;
+  printf("{\"results\":[");
+  while (*p && *p != ']' && p < steps.end) {
+    const char *end = skip_value(p, 0);
+    if (!end || count >= 20) {
+      error = "unsupported";
+      break;
+    }
+    Json step = {p, end};
+    char kind[20];
+    text(member(step, "action"), kind, sizeof(kind));
+    if (count)
+      printf(",");
+    if (cancelled)
+      error = "cancelled";
+    else if (!strcmp(kind, "input"))
+      error = input(step, index);
+    else if (!strcmp(kind, "act"))
+      error = windows[index].screen ? "unsupported" : node_action(step, index, "act");
+    else if (!strcmp(kind, "wait")) {
+      int duration = number(step, "durationMs", -1);
+      if (duration < 0 || duration > 2000)
+        error = "unsupported";
+      for (int waited = 0; !error && waited < duration; waited += 10) {
+        if (cancelled)
+          error = "cancelled";
+        struct timespec delay = {0, 10000000};
+        nanosleep(&delay, NULL);
+      }
+      if (!error)
+        printf("{\"waited\":%d}", duration);
+    } else
+      error = "unsupported";
+    if (error) {
+      printf("{\"error\":");
+      quoted(error, 40);
+      printf("}");
+      break;
+    }
+    count++;
+    p = skip_space(end);
+    if (*p == ',')
+      p = skip_space(p + 1);
+  }
+  batching = 0;
+  release_input();
+  clear_nodes();
+  frame_window = -1;
+  printf("],\"completed\":%d", count);
+  if (error) {
+    printf(",\"failedStep\":%d,\"error\":", count);
+    quoted(error, 40);
+  }
   printf(",\"verified\":false}");
   return NULL;
 }
