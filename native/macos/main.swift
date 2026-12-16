@@ -346,17 +346,14 @@ func screenshot(_ request: [String: Any]) throws -> [String: Any] {
     guard let item = info.first(where: { entry in
         guard entry[kCGWindowOwnerPID as String] as? Int == Int(ref.pid), let raw = entry[kCGWindowBounds as String] as? NSDictionary, let box = CGRect(dictionaryRepresentation: raw) else { return false }
         return abs(box.origin.x - rect.origin.x) < 2 && abs(box.origin.y - rect.origin.y) < 2 && abs(box.width - rect.width) < 2 && abs(box.height - rect.height) < 2
-    }), let number = item[kCGWindowNumber as String] as? UInt32,
-    let image = CGWindowListCreateImage(.null, .optionIncludingWindow, number, [.boundsIgnoreFraming, .bestResolution]) else { throw DesktopFailure(code: "stale") }
-    let factor = min(1.0, 1280.0 / Double(image.width))
-    let width = max(1, Int(Double(image.width) * factor))
-    let height = max(1, Int(Double(image.height) * factor))
-    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw DesktopFailure(code: "failed") }
-    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-    context.interpolationQuality = .medium
+    }), let number = item[kCGWindowNumber as String] as? UInt32 else { throw DesktopFailure(code: "stale") }
+    let size = captureSize(rect.size, scale: NSScreen.screens.first(where: { $0.frame.intersects(rect) })?.backingScaleFactor ?? 2, limit: 1280)
+    guard let image = captureWindow(number, size: size) else { throw DesktopFailure(code: "stale") }
+    let width = image.width
+    let height = image.height
     let data = NSMutableData()
-    guard let resized = context.makeImage(), let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { throw DesktopFailure(code: "failed") }
-    CGImageDestinationAddImage(destination, resized, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
+    guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { throw DesktopFailure(code: "failed") }
+    CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
     guard CGImageDestinationFinalize(destination), data.length < 4000000 else { throw DesktopFailure(code: "failed") }
     let frameId = rememberFrame(id, bounds: rect, visual: true)
     return ["frameId": frameId, "windowId": id, "width": width, "height": height, "coordinateWidth": rect.width, "coordinateHeight": rect.height, "images": [["data": data.base64EncodedString(), "mimeType": "image/jpeg"]]]
