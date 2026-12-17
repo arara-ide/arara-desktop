@@ -37,27 +37,31 @@ final class ControlNotice {
         let container = NSView(frame: CGRect(origin: .zero, size: content))
         container.addSubview(label)
         NSLayoutConstraint.activate([label.centerXAnchor.constraint(equalTo: container.centerXAnchor), label.centerYAnchor.constraint(equalTo: container.centerYAnchor)])
-        let radius = content.height / 2
+        panel.contentView = background(for: container, radius: content.height / 2)
+        self.panel = panel
+        return panel
+    }
+
+    private func background(for container: NSView, radius: CGFloat) -> NSView {
+        #if compiler(>=6.2) && !ARARA_LEGACY_APPKIT
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView(frame: container.frame)
             glass.cornerRadius = radius
             glass.tintColor = NSColor.black.withAlphaComponent(0.55)
             glass.contentView = container
-            panel.contentView = glass
-        } else {
-            let blur = NSVisualEffectView(frame: container.frame)
-            blur.material = .hudWindow
-            blur.blendingMode = .behindWindow
-            blur.state = .active
-            blur.wantsLayer = true
-            blur.layer?.cornerRadius = radius
-            blur.layer?.masksToBounds = true
-            blur.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
-            blur.addSubview(container)
-            panel.contentView = blur
+            return glass
         }
-        self.panel = panel
-        return panel
+        #endif
+        let blur = NSVisualEffectView(frame: container.frame)
+        blur.material = .hudWindow
+        blur.blendingMode = .behindWindow
+        blur.state = .active
+        blur.wantsLayer = true
+        blur.layer?.cornerRadius = radius
+        blur.layer?.masksToBounds = true
+        blur.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
+        blur.addSubview(container)
+        return blur
     }
 
     func show() {

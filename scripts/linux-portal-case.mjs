@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, copyFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
+import { assertFixtureImage } from './fixture-image.mjs';
 
 const [fixture, binary, mode] = process.argv.slice(2);
 const scratch = mkdtempSync(join(tmpdir(), 'arara-portal-'));
@@ -93,7 +94,7 @@ try {
     assert.equal(screens[0].x, 0);
     assert.equal(screens[0].y, 0);
     const captured = (await call({ action: 'take_screenshot', windowId: screens[0].windowId })).result;
-    assert.equal(Buffer.from(captured.images[0].data, 'base64').subarray(1, 4).toString(), 'PNG');
+    assertFixtureImage(captured.images[0], process.platform);
     assert.equal((await call({ action: 'stop' })).result.stopped, true);
     assert.equal((await call({ action: 'status' })).result.input, false);
   } else {

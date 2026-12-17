@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { assertFixtureImage } from './fixture-image.mjs';
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
 const root = resolve('.');
 const accessible = process.argv.includes('--accessible');
@@ -82,8 +83,7 @@ try {
   }
   console.log(canvas ? 'PASS native canvas target discovery' : 'PASS native semantic flow');
   const frame = ok(await call({ action: 'take_screenshot', windowId }));
-  assert.equal(frame.images[0].mimeType, 'image/jpeg');
-  assert.equal(Buffer.from(frame.images[0].data, 'base64').subarray(0, 3).toString('hex'), 'ffd8ff');
+  assertFixtureImage(frame.images[0], process.platform);
   ok(await call({ action: 'input', windowId, frameId: frame.frameId, operation: 'click', x: Math.round(frame.coordinateWidth * 0.6), y: Math.round(frame.coordinateHeight * 0.8), durationMs: 300 }));
   await sleep(100);
   console.log('PASS native mouse hold completed');
