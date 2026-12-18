@@ -23,7 +23,7 @@ case "restart":
             if let button = view as? NSButton { return button.title == "launcher.apply" }
             return view.subviews.contains(where: hasApply)
         }
-        guard hasApply(launcher.contentView(installed: true, embedded: true)) else { _ = first.terminate(); exit(4) }
+        guard !hasApply(launcher.contentView(installed: true, embedded: true, granted: Set(DesktopGrant.allCases))) else { _ = first.terminate(); exit(4) }
         openDesktopConsumer(consumer, target, restart: true) { restarted in
             guard restarted, let second = runningDesktopConsumer(consumer, target) else { _ = first.terminate(); exit(5) }
             _ = second.terminate()
@@ -77,16 +77,25 @@ case "actions":
         if let button = view as? NSButton, !button.title.isEmpty { return [button.title] }
         return view.subviews.flatMap(titles)
     }
-    print(titles(launcher.contentView(installed: true, embedded: true)).joined(separator: ","))
+    print(titles(launcher.contentView(installed: true, embedded: true, granted: Set(DesktopGrant.allCases))).joined(separator: ","))
 case "layout":
     let catalog = desktopCatalog(URL(fileURLWithPath: arguments[2]), languages: [arguments[3]])
     let launcher = DesktopLauncher(consumers: desktopConsumers.filter { arguments.count > 5 && $0.id == arguments[5] }.map { ($0, URL(fileURLWithPath: "/tmp")) }, catalog: catalog)
-    let content = launcher.contentView(installed: arguments[4] == "installed", embedded: arguments[4] == "embedded")
+    let content = launcher.contentView(installed: arguments[4] == "installed" || arguments[4] == "host", embedded: ["host", "embedded"].contains(arguments[4]), granted: Set(DesktopGrant.allCases.filter { arguments[6].contains(String($0.rawValue)) }))
+    let progress = content.arrangedSubviews.compactMap { $0 as? NSProgressIndicator }.first!
+    print(progress.doubleValue)
     func labels(_ view: NSView) -> [String] {
         if let field = view as? NSTextField { return [field.stringValue] }
         return view.subviews.flatMap(labels)
     }
     print(labels(content).joined(separator: "\\n"))
+case "drag":
+    let url = URL(fileURLWithPath: arguments[2])
+    let icon = DesktopApplicationIcon(applicationURL: url)
+    let board = NSPasteboard.withUniqueName()
+    precondition(board.writeObjects([icon.applicationURL as NSURL]))
+    precondition(NSURL(from: board) == url as NSURL)
+    print("file-url")
 case "download":
     print(desktopDownloadURL.absoluteString)
 default:
@@ -171,19 +180,29 @@ describe.runIf(process.platform === 'darwin')('desktop launcher', () => {
     const locales = resolve('src/locales');
     for (const language of ['en', 'pt', 'es']) {
       const catalog = JSON.parse(readFileSync(join(locales, `${language}.json`), 'utf8'));
-      expect(run('actions', locales, language)).toBe(catalog['launcher.code']);
-      for (const [location, move] of [['installed'], ['standalone', 'launcher.move'], ['embedded', 'launcher.move.host']]) {
-        for (const [consumer, screen] of [[undefined, 'launcher.screen.detail'], ['code', 'launcher.screen.code'], ['vibes', 'launcher.screen.vibes']]) {
-          const labels = run('layout', locales, language, location, ...(consumer ? [consumer] : [])).split('\n');
-          expect(labels).toEqual([
-            'desktop.name', 'launcher.summary',
-            ...(move ? ['launcher.install', move] : []),
-            'launcher.accessibility', 'launcher.accessibility.detail',
-            'launcher.screen', screen, 'launcher.update', 'launcher.complete', 'launcher.restart', 'launcher.failed',
-          ].map(key => catalog[key]));
+      expect(run('actions', locales, language)).toBe('');
+      for (const [location, grants, progress, keys] of [
+        ['standalone', '', 0.5, ['launcher.install', 'launcher.move']],
+        ['embedded', '01', 0.5, ['launcher.install', 'launcher.move.host']],
+        ['installed', '', 0.5, ['launcher.accessibility', 'launcher.accessibility.detail']],
+        ['installed', '1', 1.5, ['launcher.accessibility', 'launcher.accessibility.detail']],
+        ['installed', '0', 1.5, ['launcher.screen', 'launcher.screen.detail']],
+        ['host', '0', 1.5, ['launcher.screen', 'launcher.screen.detail']],
+        ['installed', '01', 2, ['launcher.complete']],
+      ]) {
+        for (const consumer of ['', 'code', 'vibes']) {
+          const [value, ...labels] = run('layout', locales, language, location, consumer, grants).split('\n');
+          expect(Number(value)).toBe(progress);
+          expect(labels).toEqual(['desktop.name', ...(['installed', 'host'].includes(location) && keys[0] !== 'launcher.complete' ? [keys[0], 'launcher.drag', ...keys.slice(1)] : keys), 'launcher.failed'].map(key =>
+            catalog[key === 'consumer' ? 'launcher.screen.' + (consumer || 'detail') : key]));
         }
       }
     }
+  }, 30000);
+
+  it('exports the nested helper file URL for dragging without moving it', () => {
+    const target = '/Applications/Arara Code.app/Contents/Helpers/Arara Desktop.app';
+    expect(run('drag', target)).toBe('file-url');
   });
 
   it('reads the launcher labels in each language and redirects downloads to the site', () => {

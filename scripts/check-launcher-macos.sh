@@ -19,8 +19,8 @@ if argument == "consumer" {
     exit(identifiers.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil } ? 0 : 1)
 }
 let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-for window in windows where window[kCGWindowOwnerPID as String] as? Int == Int(argument) && window[kCGWindowLayer as String] as? Int == 0 {
-    if let bounds = window[kCGWindowBounds as String] as? [String: Double], bounds["Width"] == 440, (350...620).contains(bounds["Height"] ?? 0) {
+for window in windows where window[kCGWindowOwnerPID as String] as? Int == Int(argument) && window[kCGWindowLayer as String] as? Int == NSWindow.Level.floating.rawValue {
+    if let bounds = window[kCGWindowBounds as String] as? [String: Double], bounds["Width"] == 400, (180...380).contains(bounds["Height"] ?? 0) {
         print(window[kCGWindowNumber as String]!)
         exit(0)
     }

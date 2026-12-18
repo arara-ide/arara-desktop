@@ -430,18 +430,11 @@ func input(_ request: [String: Any]) throws -> [String: Any] {
         let point = CGPoint(x: frame.bounds.midX, y: frame.bounds.midY)
         try feedback(point, ref)
         CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
-        let steps = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 24
-        var movedX = 0
-        var movedY = 0
-        for step in 1...steps {
+        let deltas = desktopScrollDeltas(dx, dy, reducedMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        for (index, delta) in deltas.enumerated() {
+            if index > 0 { Thread.sleep(forTimeInterval: 0.008) }
             guard !isCancelled(), focused(ref), try bounds(ref) == frame.bounds else { throw DesktopFailure(code: "focus") }
-            let progress = Double(step) / Double(steps)
-            let eased = 1 - pow(1 - progress, 3)
-            let nextX = Int((Double(dx) * eased).rounded())
-            let nextY = Int((Double(dy) * eased).rounded())
-            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(movedY - nextY), wheel2: Int32(movedX - nextX), wheel3: 0)?.post(tap: .cghidEventTap)
-            movedX = nextX; movedY = nextY
-            if steps > 1 { Thread.sleep(forTimeInterval: 0.012) }
+            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(-delta.1), wheel2: Int32(-delta.0), wheel3: 0)?.post(tap: .cghidEventTap)
         }
     } else if operation == "relative_move" {
         let dx = request["dx"] as? Int ?? 0

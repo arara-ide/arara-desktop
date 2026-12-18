@@ -3,9 +3,9 @@
   "setup.linux": "Permite la captura de pantalla y el control en los diálogos del sistema. No necesitas seleccionar un monitor.",
   "launcher.summary": "Permite el control de apps.",
   "launcher.accessibility": "Accesibilidad",
-  "launcher.accessibility.detail": "Lee y controla ventanas.",
+  "launcher.accessibility.detail": "Activa Arara Desktop para leer y controlar ventanas.",
   "launcher.screen": "Grabación de pantalla",
-  "launcher.screen.detail": "Captura ventanas, sin audio.",
+  "launcher.screen.detail": "Activa Arara Desktop para capturar ventanas sin audio. Puedes continuar sin capturas.",
   "launcher.screen.vibes": "Activa Arara Vibes en la lista.",
   "launcher.screen.code": "Activa Arara Code en la lista.",
   "launcher.move": "Mueve a Aplicaciones y vuelve a abrir.",
@@ -23,5 +23,7 @@
   "launcher.screen.allowed": "Grabación de pantalla permitida",
   "launcher.apply": "Aplicar cambios",
   "launcher.failed": "No se pudo abrir o reiniciar la aplicación. Inténtalo de nuevo.",
-  "control.notice": "Arara está controlando esta computadora"
+  "control.notice": "Arara está controlando esta computadora",
+  "launcher.settings": "Abrir Ajustes",
+  "launcher.drag": "Arrastra el icono de arriba a la lista de Ajustes. Luego activa el permiso."
 }
