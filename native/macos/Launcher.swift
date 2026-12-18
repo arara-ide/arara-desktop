@@ -18,21 +18,23 @@ func desktopApplicationDirectories(home: URL = FileManager.default.homeDirectory
     [URL(fileURLWithPath: "/Applications"), home.appendingPathComponent("Applications")]
 }
 
-func applicationBundle(_ identifier: String, in directories: [URL]) -> URL? {
-    for directory in directories {
-        guard let items = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { continue }
-        if let match = items.sorted(by: { $0.path < $1.path }).first(where: { $0.pathExtension == "app" && bundleIdentifier($0) == identifier }) { return match }
-    }
-    return nil
-}
-
 private func bundleIdentifier(_ bundle: URL) -> String? {
     guard let data = try? Data(contentsOf: bundle.appendingPathComponent("Contents/Info.plist")), let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return nil }
     return plist["CFBundleIdentifier"] as? String
 }
 
 func installedDesktopConsumers(in directories: [URL], fallback: (String) -> URL? = { _ in nil }) -> [(DesktopConsumer, URL)] {
-    desktopConsumers.compactMap { consumer in (applicationBundle(consumer.bundleIdentifier, in: directories) ?? fallback(consumer.bundleIdentifier)).map { (consumer, $0) } }
+    var matches: [String: URL] = [:]
+    for directory in directories {
+        let items = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for item in items.sorted(by: { $0.path < $1.path }) where item.pathExtension == "app" {
+            guard let id = bundleIdentifier(item), matches[id] == nil else { continue }
+            matches[id] = item
+        }
+    }
+    return desktopConsumers.compactMap { consumer in
+        (matches[consumer.bundleIdentifier] ?? fallback(consumer.bundleIdentifier)).map { (consumer, $0) }
+    }
 }
 
 func desktopHostApp(_ bundle: URL) -> URL? {
@@ -62,7 +64,6 @@ enum DesktopGrant: Int, CaseIterable {
     case screen
 
     var title: String { self == .accessibility ? "launcher.accessibility" : "launcher.screen" }
-    var allowed: String { "\(title).allowed" }
     var allow: String { "\(title).allow" }
     var detail: String { self == .accessibility ? "launcher.accessibility.detail" : "launcher.screen.detail" }
     var pane: URL { URL(string: "x-apple.systempreferences:com.apple.preference.security?\(self == .accessibility ? "Privacy_Accessibility" : "Privacy_ScreenCapture")")! }
@@ -107,39 +108,35 @@ struct DesktopSetupFlow {
     }
 }
 
-private final class DesktopTimelineMarker: NSView {
-    private let position: Int
-    private let count: Int
+final class DesktopApplicationIcon: NSImageView, NSDraggingSource {
+    let applicationURL: URL
 
-    init(position: Int, count: Int) {
-        self.position = position
-        self.count = count
+    init(applicationURL: URL) {
+        self.applicationURL = applicationURL
         super.init(frame: .zero)
-        setAccessibilityElement(false)
-        widthAnchor.constraint(equalToConstant: 24).isActive = true
+        image = NSWorkspace.shared.icon(forFile: applicationURL.path)
+        imageScaling = .scaleProportionallyUpOrDown
     }
 
     required init?(coder: NSCoder) { nil }
 
-    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let center = NSPoint(x: bounds.midX, y: 12)
-        NSColor.separatorColor.setFill()
-        let top: CGFloat = position == 1 ? center.y : 0
-        let bottom = position == count ? center.y : bounds.maxY
-        NSRect(x: center.x - 0.5, y: top, width: 1, height: max(0, bottom - top)).fill()
-        NSColor.controlBackgroundColor.setFill()
-        let circle = NSBezierPath(ovalIn: NSRect(x: center.x - 10, y: center.y - 10, width: 20, height: 20))
-        circle.fill()
-        NSColor.separatorColor.setStroke()
-        circle.stroke()
-        let number = NSAttributedString(string: position.formatted(), attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold),
-            .foregroundColor: NSColor.labelColor,
-        ])
-        let size = number.size()
-        number.draw(at: NSPoint(x: center.x - size.width / 2, y: center.y - size.height / 2))
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, frame.contains(point) else { return nil }
+        return self
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        let item = NSDraggingItem(pasteboardWriter: applicationURL as NSURL)
+        item.setDraggingFrame(bounds, contents: image)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .copy
     }
 }
 
@@ -147,12 +144,11 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let catalog: [String: String]
     private let consumers: [(DesktopConsumer, URL)]
     private var window: NSWindow?
-    private var rows: [DesktopGrant: NSButton] = [:]
     private var flow = DesktopSetupFlow()
+    private var displayed: Set<DesktopGrant>?
     private var errorMessage: NSTextField?
     private var actions: [NSButton] = []
     private var opening = false
-    private var completion: NSTextField?
     private var installed = false
     private var prompted: Set<DesktopGrant> = []
     private var timer: Timer?
@@ -179,162 +175,110 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return stack
     }
 
-    private func step(_ title: String, detail: String, action: NSButton, position: Int, count: Int) -> NSView {
-        let marker = DesktopTimelineMarker(position: position, count: count)
-        let description = label(text(detail), style: .callout, secondary: true)
-        let body = stack([label(text(title), style: .headline), description])
-        body.edgeInsets = NSEdgeInsets(top: 3, left: 0, bottom: position == count ? 0 : 16, right: 0)
-        let row = stack([marker, body, action], orientation: .horizontal, spacing: 12)
-        NSLayoutConstraint.activate([
-            marker.heightAnchor.constraint(equalTo: row.heightAnchor),
-            action.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            description.widthAnchor.constraint(equalTo: body.widthAnchor),
-        ])
-        return row
-    }
-
-    private func stepButton(_ key: String, action: Selector) -> NSButton {
-        let button = NSButton(title: "", target: self, action: action)
-        button.bezelStyle = .rounded
-        button.imagePosition = .imageOnly
-        button.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)
-        button.setAccessibilityLabel(text(key))
-        button.toolTip = text(key)
-        button.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        return button
-    }
-
-    private func permissionRow(_ grant: DesktopGrant, position: Int, count: Int) -> NSView {
-        let button = stepButton(grant.allow, action: #selector(allow(_:)))
-        button.tag = grant.rawValue
-        rows[grant] = button
-        let detail = grant == .screen ? consumers.first?.0.screenDetail ?? grant.detail : grant.detail
-        return step(grant.title, detail: detail, action: button, position: position, count: count)
-    }
-
-    func contentView(installed: Bool, embedded: Bool) -> NSStackView {
-        let icon = NSImageView(image: NSApplication.shared.applicationIconImage)
+    func contentView(installed: Bool, embedded: Bool, granted: Set<DesktopGrant>) -> NSStackView {
+        let missing = DesktopGrant.allCases.filter { !granted.contains($0) }
+        let current: DesktopGrant?
+        var presentation = DesktopSetupFlow()
+        presentation.start()
+        if case .open(let grant) = presentation.advance(installed: installed, granted: granted) {
+            current = grant
+        } else {
+            current = nil
+        }
+        let icon = DesktopApplicationIcon(applicationURL: Bundle.main.bundleURL)
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.setAccessibilityElement(false)
-        NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 52), icon.heightAnchor.constraint(equalToConstant: 52)])
-        let summary = label(text("launcher.summary"), style: .callout, secondary: true)
-        let heading = stack([label(text("desktop.name"), style: .title1), summary])
-        let header = stack([icon, heading], orientation: .horizontal, spacing: 12)
+        icon.setAccessibilityElement(true)
+        icon.setAccessibilityLabel(text("launcher.drag"))
+        icon.toolTip = text("launcher.drag")
+        icon.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        let header = stack([icon, label(text("desktop.name"), style: .headline)], orientation: .horizontal, spacing: 8)
         header.alignment = .centerY
-        var steps: [NSView] = []
-        let count = DesktopGrant.allCases.count + (installed ? 0 : 1)
-        if !installed {
-            let reveal = stepButton("launcher.reveal", action: #selector(reveal))
-            steps.append(step("launcher.install", detail: embedded ? "launcher.move.host" : "launcher.move", action: reveal, position: 1, count: count))
-        }
-        for grant in DesktopGrant.allCases {
-            steps.append(permissionRow(grant, position: steps.count + 1, count: count))
-        }
-        let timeline = stack(steps, spacing: 0)
-        let recovery = label(text("launcher.update"), style: .footnote, secondary: true)
-        let permissions = stack([timeline, recovery], spacing: 12)
-        let buttons = consumers.enumerated().map { index, item -> NSButton in
-            let button = NSButton(title: text(item.0.label), target: self, action: #selector(open(_:)))
-            button.tag = index
+        let progress = NSProgressIndicator()
+        progress.isIndeterminate = false
+        progress.controlSize = .small
+        progress.maxValue = Double(installed ? DesktopGrant.allCases.count : DesktopGrant.allCases.count + 1)
+        progress.doubleValue = installed ? min(progress.maxValue, progress.maxValue - Double(missing.count) + 0.5) : 0.5
+        let title = current?.title ?? (installed ? "launcher.complete" : "launcher.install")
+        progress.setAccessibilityLabel(text(title))
+        var views: [NSView] = [header, progress, label(text(title), style: .title2)]
+        if installed && current != nil { views.append(label(text("launcher.drag"), style: .callout, secondary: true)) }
+        actions = []
+        func button(_ key: String, _ selector: Selector) -> NSButton {
+            let button = NSButton(title: text(key), target: self, action: selector)
             button.bezelStyle = .rounded
+            button.controlSize = .large
+            actions.append(button)
             return button
         }
-        actions = buttons
-        buttons.first?.keyEquivalent = "\r"
-        let restart = label(text("launcher.restart"), style: .footnote, secondary: true)
-        restart.isHidden = true
-        if let (consumer, url) = consumers.first, consumer.id == "code", runningDesktopConsumer(consumer, url) != nil {
-            restart.isHidden = false
-            let apply = NSButton(title: text("launcher.apply"), target: self, action: #selector(applyChanges))
-            apply.bezelStyle = .rounded
-            actions.append(apply)
+        if !installed {
+            views.append(label(text(embedded ? "launcher.move.host" : "launcher.move"), style: .body, secondary: true))
+            _ = button("launcher.reveal", #selector(reveal))
+        } else if let current {
+            let detail = current.detail
+            views.append(label(text(detail), style: .body, secondary: true))
+            let allow = button("launcher.settings", #selector(allow(_:)))
+            allow.tag = current.rawValue
+            allow.setAccessibilityLabel(text(current.allow))
+            allow.toolTip = text("launcher.update")
+            _ = button("launcher.reveal", #selector(revealHelper))
         }
+        actions.first?.keyEquivalent = "\r"
         let failure = label(text("launcher.failed"), style: .footnote)
         failure.isHidden = true
         errorMessage = failure
-        let done = label(text("launcher.complete"), style: .headline)
-        done.isHidden = true
-        completion = done
+        views.append(failure)
         let controls = stack(actions, orientation: .horizontal, spacing: 8)
-        let footer = stack([done, restart, failure, controls], spacing: 8)
-        let divider = NSBox()
-        divider.boxType = .separator
-        let content = stack([header, permissions, divider, footer], spacing: 16)
-        content.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
-        NSLayoutConstraint.activate([
-            header.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -48),
-            summary.widthAnchor.constraint(equalTo: heading.widthAnchor),
-            heading.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-            permissions.widthAnchor.constraint(equalTo: header.widthAnchor),
-            timeline.widthAnchor.constraint(equalTo: permissions.widthAnchor),
-            recovery.widthAnchor.constraint(equalTo: permissions.widthAnchor),
-            divider.widthAnchor.constraint(equalTo: permissions.widthAnchor),
-            footer.widthAnchor.constraint(equalTo: permissions.widthAnchor),
-            restart.widthAnchor.constraint(equalTo: footer.widthAnchor),
-            failure.widthAnchor.constraint(equalTo: footer.widthAnchor),
-        ] + steps.map { $0.widthAnchor.constraint(equalTo: timeline.widthAnchor) })
+        let content = stack(views + [controls], spacing: 12)
+        content.edgeInsets = NSEdgeInsets(top: 12, left: 22, bottom: 22, right: 22)
+        for view in views {
+            view.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -44).isActive = true
+        }
         return content
     }
 
     func show() {
-        let bundle = Bundle.main.bundleURL
-        installed = desktopInApplications(bundle)
-        let content = contentView(installed: installed, embedded: desktopHostApp(bundle) != nil)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 10), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        installed = desktopInApplications(Bundle.main.bundleURL)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 10), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = text("desktop.name")
         window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.level = .floating
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentView = content
-        content.widthAnchor.constraint(equalToConstant: 440).isActive = true
         self.window = window
         refresh()
-        window.center()
+        if let frame = window.screen?.visibleFrame {
+            window.setFrameTopLeftPoint(NSPoint(x: frame.minX + 12, y: frame.maxY - 12))
+        }
         window.makeKeyAndOrderFront(nil)
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+        if installed {
+            timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.refresh() }
+        }
     }
 
     private func refresh() {
-        let granted = Set(DesktopGrant.allCases.filter(\.granted))
-        for (grant, button) in rows {
-            let allowed = granted.contains(grant)
-            guard button.isEnabled == allowed else { continue }
-            let key = allowed ? grant.allowed : grant.allow
-            button.image = NSImage(systemSymbolName: allowed ? "checkmark" : "arrow.up.right", accessibilityDescription: nil)
-            button.setAccessibilityLabel(text(key))
-            button.toolTip = text(key)
-            button.isEnabled = !allowed
+        guard let window, !opening else { return }
+        let granted = installed ? Set(DesktopGrant.allCases.filter(\.granted)) : []
+        if displayed != granted {
+            displayed = granted
+            let content = contentView(installed: installed, embedded: desktopHostApp(Bundle.main.bundleURL) != nil, granted: granted)
+            content.widthAnchor.constraint(equalToConstant: 400).isActive = true
+            window.contentView = content
+            window.setContentSize(content.fittingSize)
         }
-        let complete = installed && granted.count == DesktopGrant.allCases.count
-        completion?.isHidden = !complete
-        switch flow.advance(installed: installed, granted: granted, required: [.accessibility]) {
-        case .reveal: reveal()
-        case .open(let grant): openPermission(grant)
-        case .finish:
-            window?.level = .normal
-            window?.collectionBehavior = []
-            launch(restart: false)
-        case nil: break
+        if case .open(let grant) = flow.advance(installed: installed, granted: granted) {
+            openPermission(grant)
         }
-
-    }
-
-    private func startSetup() {
-        guard let window else { return }
-        if let screen = window.screen ?? NSScreen.main {
-            let frame = screen.visibleFrame
-            window.setFrameTopLeftPoint(NSPoint(x: frame.minX + 12, y: frame.maxY - 12))
-        }
-        window.level = .floating
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.orderFrontRegardless()
-        flow.start()
-        refresh()
     }
 
     @objc private func allow(_ sender: NSButton) {
-        guard let grant = DesktopGrant(rawValue: sender.tag), !grant.granted else { return }
-        openPermission(grant)
+        guard let grant = DesktopGrant(rawValue: sender.tag), !grant.granted else { refresh(); return }
+        window?.orderFrontRegardless()
+        flow.start()
+        refresh()
     }
 
     private func openPermission(_ grant: DesktopGrant) {
@@ -346,6 +290,10 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    @objc private func revealHelper() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    }
+
     @objc private func reveal() {
         NSWorkspace.shared.activateFileViewerSelecting([desktopRevealTarget(Bundle.main.bundleURL)])
     }
@@ -353,13 +301,10 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func open(_ sender: NSButton) {
         guard !opening else { return }
         if installed && DesktopGrant.accessibility.granted { launch(restart: false) }
-        else { startSetup() }
+        else { refresh() }
     }
 
     @objc private func applyChanges() {
-        flow = DesktopSetupFlow()
-        window?.level = .normal
-        window?.collectionBehavior = []
         launch(restart: true)
     }
 
@@ -413,14 +358,35 @@ func openDesktopConsumer(_ consumer: DesktopConsumer, _ url: URL, restart: Bool,
 }
 
 func runDesktopLauncher() -> Never {
-    var consumers = installedDesktopConsumers(in: desktopApplicationDirectories()) { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    let consumers: [(DesktopConsumer, URL)]
     if let host = desktopHostApp(Bundle.main.bundleURL), let owner = desktopConsumers.first(where: { $0.bundleIdentifier == bundleIdentifier(host) }) {
         consumers = [(owner, host)]
+    } else {
+        consumers = installedDesktopConsumers(in: desktopApplicationDirectories()) { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
     }
     if consumers.isEmpty {
         NSWorkspace.shared.open(desktopDownloadURL)
         exit(0)
     }
+    if desktopHostApp(Bundle.main.bundleURL) == nil,
+       let host = consumers.first?.1 {
+        let helper = host.appendingPathComponent("Contents/Helpers/Arara Desktop.app")
+        if FileManager.default.fileExists(atPath: helper.appendingPathComponent("Contents/MacOS/arara-desktop").path) {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            configuration.arguments = ["--permissions"]
+            NSWorkspace.shared.openApplication(at: helper, configuration: configuration) { app, error in
+                if app != nil && error == nil { exit(0) }
+                DispatchQueue.main.async { runDesktopLauncherFallback(consumers) }
+            }
+            RunLoop.main.run()
+            exit(0)
+        }
+    }
+    runDesktopLauncherFallback(consumers)
+}
+
+private func runDesktopLauncherFallback(_ consumers: [(DesktopConsumer, URL)]) -> Never {
     let application = NSApplication.shared
     application.setActivationPolicy(.regular)
     let launcher = DesktopLauncher(consumers: consumers)
