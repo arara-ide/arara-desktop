@@ -24,6 +24,20 @@ try {
   assert.equal(typeof status.result.accessibility, 'boolean');
   if (process.platform === 'darwin') assert.equal(status.result.responsible, 'self');
   if (process.platform === 'darwin' && status.result.defaultBrowser !== undefined) assert.match(status.result.defaultBrowser, /^[A-Za-z0-9.-]+$/);
+  if (process.platform === 'darwin' && process.argv.includes('--spotlight')) {
+    const application = process.env.ARARA_TEST_APPLICATION;
+    assert.ok(application, 'Set ARARA_TEST_APPLICATION to a test app bundle identifier');
+    assert.equal(status.result.input, true, 'Accessibility permission required');
+    const launch = () => call({ action: 'launch_app', application });
+    const first = await launch();
+    assert.equal(first.result?.method, 'spotlight', JSON.stringify(first));
+    assert.ok(first.result.windowId);
+    const info = await call({ action: 'window_info', windowId: first.result.windowId });
+    assert.equal(info.result?.application, application);
+    assert.equal(info.result.active, true);
+    assert.equal((await launch()).result?.method, 'active');
+    console.log('PASS Spotlight switch, focused window and repeated activation');
+  }
   if (status.result.sessionLocked === true) {
     assert.equal(status.result.input, false);
     assert.equal((await call({ action: 'focus_window', windowId: 'missing' })).error, 'session_locked');

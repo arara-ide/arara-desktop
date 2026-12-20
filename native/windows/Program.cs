@@ -146,46 +146,107 @@ internal static class Program
         }, IntPtr.Zero);
         return new { windows = result, truncated = result.Count >= 100 };
     }
-    private static string[] Operations(AutomationElement element)
+    private static CacheRequest ControlCache(bool snapshot)
     {
-        var result = new List<string>();
-        if (element.TryGetCurrentPattern(InvokePattern.Pattern, out _)) result.Add("press");
-        if (element.TryGetCurrentPattern(ValuePattern.Pattern, out var value) && !((ValuePattern)value).Current.IsReadOnly) result.Add("set_value");
-        if (element.Current.IsKeyboardFocusable) result.Add("focus");
-        return [.. result];
+        var cache = new CacheRequest { TreeScope = TreeScope.Element };
+        cache.Add(AutomationElement.NameProperty);
+        cache.Add(AutomationElement.IsPasswordProperty);
+        cache.Add(AutomationElement.IsEnabledProperty);
+        if (snapshot)
+        {
+            cache.Add(AutomationElement.ControlTypeProperty);
+            cache.Add(AutomationElement.AutomationIdProperty);
+            cache.Add(AutomationElement.HelpTextProperty);
+            cache.Add(AutomationElement.HasKeyboardFocusProperty);
+            cache.Add(AutomationElement.AcceleratorKeyProperty);
+            cache.Add(AutomationElement.IsExpandCollapsePatternAvailableProperty);
+            cache.Add(AutomationElement.IsSelectionItemPatternAvailableProperty);
+            cache.Add(AutomationElement.IsTogglePatternAvailableProperty);
+            cache.Add(AutomationElement.IsScrollItemPatternAvailableProperty);
+            cache.Add(AutomationElement.IsKeyboardFocusableProperty);
+            cache.Add(AutomationElement.IsInvokePatternAvailableProperty);
+            cache.Add(AutomationElement.IsValuePatternAvailableProperty);
+        }
+        else cache.Add(AutomationElement.ProcessIdProperty);
+        return cache;
     }
-    private static object Snapshot(string id)
+    private static object Snapshot(string id, JsonElement request)
     {
+        var offset = Number(request, "offset");
+        var limit = Number(request, "limit", 100);
+        if (offset < 0 || offset > 10000 || limit < 1 || limit > 100) throw new DesktopFailure("unsupported");
+        var skipped = 0;
+        var bounded = false;
         var target = Window(id);
         var queue = new Queue<(AutomationElement Element, int Depth)>();
-        queue.Enqueue((target.Element, 0));
+        var cache = ControlCache(true);
+        queue.Enqueue((target.Element.GetUpdatedCache(cache), 0));
         var next = new Dictionary<string, Node>();
         var nodes = new List<object>();
         var watch = Stopwatch.StartNew();
         var visited = 0;
-        while (queue.TryDequeue(out var item) && nodes.Count < 100 && visited++ < 600 && watch.ElapsedMilliseconds < 3000)
+        while (nodes.Count < limit && visited++ < 1600 && watch.ElapsedMilliseconds < 3000 && queue.TryDequeue(out var item))
         {
             var element = item.Element;
             try
             {
-                if (element.Current.IsPassword) continue;
-                var name = element.Current.Name;
+                if (element.Cached.IsPassword) continue;
+                if (ActiveGeneration != Volatile.Read(ref Generation)) throw new DesktopFailure("cancelled");
+                if (item.Depth < 24)
+                {
+                    var child = TreeWalker.ControlViewWalker.GetFirstChild(element, cache);
+                    while (child != null && queue.Count + visited < 1600 && watch.ElapsedMilliseconds < 3000)
+                    {
+                        queue.Enqueue((child, item.Depth + 1));
+                        child = TreeWalker.ControlViewWalker.GetNextSibling(child, cache);
+                    }
+                    bounded |= child != null;
+                }
+                else bounded = true;
+                if (skipped < offset) { skipped++; continue; }
+                var name = element.Cached.Name;
                 var runtime = element.GetRuntimeId();
                 var uid = Nodes.FirstOrDefault(pair => pair.Value.WindowId == id && pair.Value.RuntimeId.SequenceEqual(runtime)).Key ?? Guid.NewGuid().ToString();
                 next[uid] = new(id, element, name, runtime);
-                var value = element.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern) ? ((ValuePattern)pattern).Current.Value : null;
-                nodes.Add(new { uid, role = element.Current.ControlType.ProgrammaticName, name = name[..Math.Min(name.Length, 160)], value = value?[..Math.Min(value.Length, 240)], enabled = element.Current.IsEnabled, operations = Operations(element) });
-                if (item.Depth < 12)
+                var operations = new List<string>();
+                if (element.GetCachedPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is true) operations.Add("press");
+                string? value = null;
+                if (element.GetCachedPropertyValue(AutomationElement.IsValuePatternAvailableProperty) is true && element.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern))
                 {
-                    var child = TreeWalker.ControlViewWalker.GetFirstChild(element);
-                    var count = 0;
-                    while (child != null && count++ < 100) { queue.Enqueue((child, item.Depth + 1)); child = TreeWalker.ControlViewWalker.GetNextSibling(child); }
+                    var current = ((ValuePattern)pattern).Current;
+                    value = current.Value;
+                    if (!current.IsReadOnly) operations.Add("set_value");
                 }
+                if (element.Cached.IsKeyboardFocusable) operations.Add("focus");
+                bool? expanded = null, selected = null;
+                if (element.GetCachedPropertyValue(AutomationElement.IsExpandCollapsePatternAvailableProperty) is true && element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var expand))
+                {
+                    var state = ((ExpandCollapsePattern)expand).Current.ExpandCollapseState;
+                    if (state != ExpandCollapseState.LeafNode)
+                    {
+                        expanded = state == ExpandCollapseState.Expanded;
+                        operations.Add(expanded.Value ? "collapse" : "expand");
+                    }
+                }
+                if (element.GetCachedPropertyValue(AutomationElement.IsSelectionItemPatternAvailableProperty) is true && element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var selection))
+                {
+                    selected = ((SelectionItemPattern)selection).Current.IsSelected;
+                    if (!selected.Value) operations.Add("select");
+                }
+                if (element.GetCachedPropertyValue(AutomationElement.IsTogglePatternAvailableProperty) is true && element.TryGetCurrentPattern(TogglePattern.Pattern, out var toggle))
+                {
+                    operations.Add("toggle");
+                    value ??= ((TogglePattern)toggle).Current.ToggleState.ToString();
+                }
+                if (element.GetCachedPropertyValue(AutomationElement.IsScrollItemPatternAvailableProperty) is true) operations.Add("scroll_into_view");
+                static string Short(string text) => text[..Math.Min(text.Length, 160)];
+                nodes.Add(new { uid, role = element.Cached.ControlType.ProgrammaticName, name = Short(name), value = value?[..Math.Min(value.Length, 240)], enabled = element.Cached.IsEnabled, operations,
+                    identifier = Short(element.Cached.AutomationId), help = Short(element.Cached.HelpText), shortcut = Short(element.Cached.AcceleratorKey), focused = element.Cached.HasKeyboardFocus, selected, expanded });
             }
             catch (ElementNotAvailableException) { }
         }
         Nodes.Clear(); foreach (var pair in next) Nodes[pair.Key] = pair.Value;
-        return new { windowId = id, nodes, truncated = queue.Count > 0 };
+        return new { windowId = id, nodes, truncated = bounded || queue.Count > 0, nextOffset = nodes.Count == limit && queue.Count > 0 ? (int?)(offset + nodes.Count) : null };
     }
     private static object WindowMetadata(Target target)
     {
@@ -217,14 +278,23 @@ internal static class Program
         }
         return result;
     }
-    private static Node TargetNode(JsonElement request)
+    private static Node TargetNode(JsonElement request, string id, Target target, bool wait = false)
     {
-        var id = String(request, "windowId");
-        var target = Window(id);
-        if (!Nodes.TryGetValue(String(request, "uid"), out var node) || node.WindowId != id || !node.RuntimeId.SequenceEqual(node.Element.GetRuntimeId()) || node.Name != node.Element.Current.Name) throw new DesktopFailure("stale");
-        if (node.Element.Current.IsPassword) throw new DesktopFailure("secure");
-        if (target.ProcessId != node.Element.Current.ProcessId) throw new DesktopFailure("stale");
-        return node;
+        if (!Nodes.TryGetValue(String(request, "uid"), out var node) || node.WindowId != id) throw new DesktopFailure("stale");
+        var cache = ControlCache(false);
+        var watch = Stopwatch.StartNew();
+        while (true)
+        {
+            if (ActiveGeneration != Volatile.Read(ref Generation)) throw new DesktopFailure("cancelled");
+            var current = node.Element.GetUpdatedCache(cache);
+            var state = current.Cached;
+            var sameTarget = target.ProcessId == state.ProcessId && node.Name == state.Name && node.RuntimeId.SequenceEqual(current.GetRuntimeId());
+            var decision = ControlState.Check(state.IsPassword, sameTarget, state.IsEnabled, wait, watch.ElapsedMilliseconds);
+            if (decision == null) return node with { Element = current };
+            if (decision != "wait") throw new DesktopFailure(decision);
+            FocusCheck(target);
+            Thread.Sleep(20);
+        }
     }
     private static void FocusCheck(Target target)
     {
@@ -275,9 +345,9 @@ internal static class Program
         var name when name.Length == 1 && char.IsAsciiLetterOrDigit(name[0]) => name[0],
         _ => throw new DesktopFailure("unsupported")
     };
-    private static object Input(JsonElement request)
+    private static object Input(JsonElement request, string id)
     {
-        var id = String(request, "windowId"); var target = Window(id); FocusCheck(target);
+        var target = Window(id); FocusCheck(target);
         if (!Frames.TryGetValue(String(request, "frameId"), out var frame) || frame.WindowId != id || DateTime.UtcNow - frame.Created > TimeSpan.FromSeconds(15) || Bounds(target) != frame.Bounds) throw new DesktopFailure("stale");
         var duration = Number(request, "durationMs");
         if (duration < 0 || duration > 5000) throw new DesktopFailure("unsupported");
@@ -372,14 +442,18 @@ internal static class Program
         var id = String(request, "windowId"); var target = Window(id);
         if (action == "window_info") return WindowMetadata(target);
         if (action == "focus_window") { if (!SetForegroundWindow(target.Handle)) throw new DesktopFailure("focus"); Nodes.Clear(); return new { focused = true }; }
-        if (action == "take_snapshot") return Snapshot(id);
+        if (action == "take_snapshot") return Snapshot(id, request);
         if (action == "take_screenshot") return Screenshot(id);
-        if (action == "input") return Input(request);
+        if (action == "input") return Input(request, id);
         if (action == "batch") return Batch(request, id);
-        var node = TargetNode(request);
+        var node = TargetNode(request, id, target);
         if (action == "read")
         {
-            var text = node.Element.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern) ? ((ValuePattern)pattern).Current.Value : node.Element.Current.Name;
+            var text = node.Element.Current.Name;
+            if (node.Element.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern))
+                text = ((ValuePattern)pattern).Current.Value;
+            else if (node.Element.TryGetCurrentPattern(TextPattern.Pattern, out var document))
+                text = ((TextPattern)document).DocumentRange.GetText(14001);
             var offset = Math.Clamp(Number(request, "offset"), 0, text.Length); var count = Math.Clamp(Number(request, "limit", 100), 1, 100) * 40;
             return new { value = text.Substring(offset, Math.Min(count, text.Length - offset)), offset, truncated = offset + count < text.Length };
         }
@@ -389,11 +463,18 @@ internal static class Program
     private static object Act(JsonElement request, Target target, Node node)
     {
         FocusCheck(target);
+        if (!node.Element.Cached.IsEnabled) throw new DesktopFailure("stale");
+        if (ActiveGeneration != Volatile.Read(ref Generation)) throw new DesktopFailure("cancelled");
         switch (String(request, "operation"))
         {
             case "press": ((InvokePattern)node.Element.GetCurrentPattern(InvokePattern.Pattern)).Invoke(); break;
             case "set_value": var value = String(request, "value"); if (value.Length > 8000) throw new DesktopFailure("unsupported"); ((ValuePattern)node.Element.GetCurrentPattern(ValuePattern.Pattern)).SetValue(value); break;
             case "focus": node.Element.SetFocus(); break;
+            case "expand": ((ExpandCollapsePattern)node.Element.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand(); break;
+            case "collapse": ((ExpandCollapsePattern)node.Element.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse(); break;
+            case "select": ((SelectionItemPattern)node.Element.GetCurrentPattern(SelectionItemPattern.Pattern)).Select(); break;
+            case "toggle": ((TogglePattern)node.Element.GetCurrentPattern(TogglePattern.Pattern)).Toggle(); break;
+            case "scroll_into_view": ((ScrollItemPattern)node.Element.GetCurrentPattern(ScrollItemPattern.Pattern)).ScrollIntoView(); break;
             default: throw new DesktopFailure("unsupported");
         }
         if (!Batching) Nodes.Clear();
@@ -407,19 +488,19 @@ internal static class Program
         try
         {
             var index = 0;
-            foreach (var raw in steps.EnumerateArray())
+            foreach (var step in steps.EnumerateArray())
             {
                 try
                 {
-                    if (raw.ValueKind != JsonValueKind.Object) throw new DesktopFailure("unsupported");
-                    var fields = raw.EnumerateObject().ToDictionary(property => property.Name, property => property.Value.Clone());
-                    fields["windowId"] = JsonSerializer.SerializeToElement(id);
-                    var step = JsonSerializer.SerializeToElement(fields);
+                    if (step.ValueKind != JsonValueKind.Object) throw new DesktopFailure("unsupported");
                     if (ActiveGeneration != Volatile.Read(ref Generation)) throw new DesktopFailure("cancelled");
                     switch (String(step, "action"))
                     {
-                        case "act": results.Add(Act(step, Window(id), TargetNode(step))); break;
-                        case "input": results.Add(Input(step)); break;
+                        case "act":
+                            var target = Window(id);
+                            results.Add(Act(step, target, TargetNode(step, id, target, index > 0)));
+                            break;
+                        case "input": results.Add(Input(step, id)); break;
                         case "wait":
                             var duration = Number(step, "durationMs", -1);
                             if (duration is < 0 or > 2000) throw new DesktopFailure("unsupported");
@@ -429,7 +510,16 @@ internal static class Program
                         default: throw new DesktopFailure("unsupported");
                     }
                 }
-                catch (DesktopFailure error) { return new { completed = index, results, failedStep = index, error = error.Message, verified = false }; }
+                catch (Exception failure)
+                {
+                    var error = failure switch
+                    {
+                        DesktopFailure known => known.Message,
+                        ElementNotAvailableException or ElementNotEnabledException => "stale",
+                        _ => "failed"
+                    };
+                    return new { completed = index, results, failedStep = index, error, verified = false };
+                }
                 index++;
             }
             return new { completed = index, results, verified = false };

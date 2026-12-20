@@ -46,6 +46,15 @@ case "reveal":
 case "catalog":
     let catalog = desktopCatalog(URL(fileURLWithPath: arguments[2]), languages: [arguments[3]])
     print(catalog["launcher.code"] ?? "missing")
+case "repair":
+    for grant in DesktopGrant.allCases {
+        precondition(grant.repairArguments(bundle: nil, authorized: false) == nil)
+        precondition(grant.repairArguments(bundle: "com.arara.code", authorized: false) == nil)
+        precondition(grant.repairArguments(bundle: "br.app.code.arara.desktop", authorized: true) == nil)
+        print(grant.repairArguments(bundle: "br.app.code.arara.desktop", authorized: false)!.joined(separator: " "))
+    }
+case "panes":
+    for grant in DesktopGrant.allCases { print(grant.pane.absoluteString) }
 case "flow":
     func report(_ action: DesktopSetupAction?) {
         switch action {
@@ -91,9 +100,17 @@ case "layout":
     print(labels(content).joined(separator: "\\n"))
 case "drag":
     let url = URL(fileURLWithPath: arguments[2])
-    let icon = DesktopApplicationIcon(applicationURL: url)
+    let card = DesktopDragCard(applicationURL: url, instruction: "launcher.drag", destination: "launcher.drag.destination")
+    precondition(DesktopBadge.radius == 21 && DesktopBadge.dockRadius == 17.5)
+    precondition(card.fittingSize.height >= 74)
+    card.frame = NSRect(x: 12, y: 12, width: 356, height: card.fittingSize.height)
+    for x in [13, 45, 190, 332, 367] {
+        precondition(card.hitTest(NSPoint(x: x, y: 40)) === card)
+    }
+    precondition(card.hitTest(.zero) == nil)
+    precondition(!card.mouseDownCanMoveWindow)
     let board = NSPasteboard.withUniqueName()
-    precondition(board.writeObjects([icon.applicationURL as NSURL]))
+    precondition(board.writeObjects([card.applicationURL as NSURL]))
     precondition(NSURL(from: board) == url as NSURL)
     print("file-url")
 case "download":
@@ -122,7 +139,7 @@ describe.runIf(process.platform === 'darwin')('desktop launcher', () => {
     const main = join(directory, 'main.swift');
     writeFileSync(main, harness);
     binary = join(directory, 'launcher');
-    await promisify(execFile)('xcrun', ['swiftc', resolve('native/macos/Launcher.swift'), main, '-o', binary], { encoding: 'utf8', timeout: 90000 });
+    await promisify(execFile)('xcrun', ['swiftc', resolve('native/macos/DesktopBadge.swift'), resolve('native/macos/Launcher.swift'), main, '-o', binary], { encoding: 'utf8', timeout: 90000 });
   }, 100000);
   afterAll(() => { if (directory) rmSync(directory, { recursive: true }); });
 
@@ -168,6 +185,15 @@ describe.runIf(process.platform === 'darwin')('desktop launcher', () => {
     expect(run('reveal', '/tmp/Downloads/Arara Code.app/Contents/Helpers/Arara Desktop.app')).toBe('/tmp/Downloads/Arara Code.app');
   });
 
+  it('opens privacy panes directly without triggering a second system request', () => {
+    expect(run('panes').split('\n').map(url => new URL(url).search)).toEqual(['?Privacy_Accessibility', '?Privacy_ScreenCapture']);
+    expect(readFileSync('native/macos/Launcher.swift', 'utf8')).not.toMatch(/CGRequestScreenCaptureAccess|AXIsProcessTrustedWithOptions/);
+  });
+
+  it('limits manual repair to a missing helper permission', () => {
+    expect(run('repair').split('\n')).toEqual(['reset Accessibility br.app.code.arara.desktop', 'reset ScreenCapture br.app.code.arara.desktop']);
+  });
+
   it('opens each missing permission once during setup and stops after completion', () => {
     expect(run('flow').split('\n')).toEqual([
       'idle', 'reveal', 'idle',
@@ -193,7 +219,7 @@ describe.runIf(process.platform === 'darwin')('desktop launcher', () => {
         for (const consumer of ['', 'code', 'vibes']) {
           const [value, ...labels] = run('layout', locales, language, location, consumer, grants).split('\n');
           expect(Number(value)).toBe(progress);
-          expect(labels).toEqual(['desktop.name', ...(['installed', 'host'].includes(location) && keys[0] !== 'launcher.complete' ? [keys[0], 'launcher.drag', ...keys.slice(1)] : keys), 'launcher.failed'].map(key =>
+          expect(labels).toEqual(['desktop.name', ...(['installed', 'host'].includes(location) && keys[0] !== 'launcher.complete' ? [...keys, 'launcher.drag', 'launcher.drag.destination', 'launcher.update'] : keys), 'launcher.failed'].map(key =>
             catalog[key === 'consumer' ? 'launcher.screen.' + (consumer || 'detail') : key]));
         }
       }

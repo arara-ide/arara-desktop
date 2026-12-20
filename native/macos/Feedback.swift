@@ -8,13 +8,16 @@ final class FeedbackPanel: NSPanel {
 
 final class DesktopFeedback: NSObject, WKNavigationDelegate {
     static let shared = DesktopFeedback()
+    static let travelLimitMs = 200
     private var panel: FeedbackPanel?
     private var view: WKWebView?
     private var loaded = false
     private var pending: (() -> Void)?
-    private var idle: Timer?
     private var clock: Timer?
     private var target: pid_t?
+    private var returnAt: TimeInterval?
+    private var inFlight: DispatchSemaphore?
+    private var paused = false
     private var revision = 0
     private var origin = CGPoint.zero
     private let resources = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources")
@@ -57,37 +60,49 @@ final class DesktopFeedback: NSObject, WKNavigationDelegate {
     func move(_ point: CGPoint, pid: pid_t, click: Bool = false) {
         let finished = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
-            guard self.prepare() else { finished.signal(); return }
-            self.revision += 1
-            let revision = self.revision
-            self.target = pid
-            self.panel?.alphaValue = 1
-            self.panel?.orderFrontRegardless()
-            self.idle?.invalidate()
-            self.idle = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { _ in self.hide() }
-            self.clock?.invalidate()
-            self.clock = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { _ in
-                self.view?.evaluateJavaScript("globalThis.AraraCursor?.tick()")
-            }
-            let run = {
-                guard self.revision == revision else { finished.signal(); return }
-                self.view?.callAsyncJavaScript("AraraCursor.render({active:true,externalClock:true}); await AraraCursor.moveTo(x,y); if(click) await AraraCursor.press();", arguments: ["x": point.x - self.origin.x, "y": point.y - self.origin.y, "click": click], in: nil, in: .page) { _ in
-                    if self.revision == revision { self.clock?.invalidate(); self.clock = nil }
-                    finished.signal()
-                }
-            }
-            if self.loaded { run() } else { self.pending = run }
+            self.animate(point, pid: pid, click: click, finished: finished)
         }
         if finished.wait(timeout: .now() + 2) == .timedOut {
-            DispatchQueue.main.async { self.revision += 1; self.pending = nil; self.hide() }
+            DispatchQueue.main.async { if self.inFlight === finished { self.hide() } }
         }
     }
 
+    private func animate(_ point: CGPoint, pid: pid_t?, click: Bool, finished: DispatchSemaphore? = nil) {
+        guard self.prepare() else { finished?.signal(); return }
+        inFlight?.signal()
+        inFlight = finished
+        returnAt = nil
+        self.revision += 1
+        let revision = self.revision
+        self.target = pid
+        self.panel?.alphaValue = 1
+        self.panel?.orderFrontRegardless()
+        self.clock?.invalidate()
+        self.clock = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { _ in
+            self.view?.evaluateJavaScript("globalThis.AraraCursor?.tick()")
+        }
+        let run = {
+            guard self.revision == revision else { finished?.signal(); return }
+            self.view?.callAsyncJavaScript("AraraCursor.render({active:true,externalClock:true}); await AraraCursor.moveTo(x,y,speed,maxMs); if(click) await AraraCursor.press();", arguments: ["speed": pid == nil ? 3 : 1, "maxMs": pid == nil ? 0 : DesktopFeedback.travelLimitMs, "x": point.x - self.origin.x, "y": point.y - self.origin.y, "click": click], in: nil, in: .page) { _ in
+                if self.revision == revision {
+                    self.clock?.invalidate()
+                    self.clock = nil
+                    self.inFlight = nil
+                    if pid != nil { self.returnAt = ProcessInfo.processInfo.systemUptime + 0.75 }
+                }
+                finished?.signal()
+            }
+        }
+        if self.loaded { run() } else { self.pending = run }
+    }
+
     func hide() {
+        inFlight?.signal()
+        inFlight = nil
+        returnAt = nil
+        paused = false
         revision += 1
         pending = nil
-        idle?.invalidate()
-        idle = nil
         clock?.invalidate()
         clock = nil
         target = nil
@@ -112,7 +127,23 @@ final class DesktopFeedback: NSObject, WKNavigationDelegate {
         _ = finished.wait(timeout: .now() + 0.4)
     }
 
-    func checkFocus() {
-        if let target = target, NSWorkspace.shared.frontmostApplication?.processIdentifier != target { hide() }
+    func checkFocus(waiting: Bool) {
+        if waiting && paused && target == nil { return }
+        if !waiting && !paused && (returnAt ?? .infinity) > ProcessInfo.processInfo.systemUptime {
+            if let target, NSWorkspace.shared.frontmostApplication?.processIdentifier != target { hide() }
+            return
+        }
+        guard let point = ControlNotice.shared.dockPoint(waiting: waiting) else { return }
+        if waiting {
+            paused = true
+            animate(point, pid: nil, click: false)
+            return
+        }
+        if paused {
+            paused = false
+        }
+        if let returnAt, ProcessInfo.processInfo.systemUptime >= returnAt {
+            animate(point, pid: nil, click: false)
+        }
     }
 }
