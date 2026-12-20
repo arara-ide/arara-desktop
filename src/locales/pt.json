@@ -10,7 +10,8 @@
   "launcher.screen.code": "Ative o Arara Code na lista.",
   "launcher.move": "Mova para Aplicativos e reabra.",
   "launcher.reveal": "Mostrar no Finder",
-  "launcher.update": "Parou após atualizar? Remova o app em Privacidade e Segurança e permita de novo.",
+  "launcher.update": "Se o Arara Desktop já aparece ativado, remova o registro desta permissão e arraste o cartão acima para os Ajustes.",
+  "launcher.repair": "Remover registro antigo",
   "launcher.code": "Usar no Arara Code",
   "launcher.vibes": "Usar no Arara Vibes",
   "launcher.install": "Mova para Aplicativos",
@@ -23,7 +24,11 @@
   "launcher.screen.allowed": "Gravação da Tela permitida",
   "launcher.apply": "Aplicar alterações",
   "launcher.failed": "Não foi possível abrir ou reiniciar o app. Tente novamente.",
+  "control.active": "Controlando este computador",
+  "control.waiting": "Aguardando você terminar",
   "control.notice": "Arara está controlando este computador",
   "launcher.settings": "Abrir Ajustes",
-  "launcher.drag": "Arraste o ícone acima para a lista dos Ajustes. Depois, ative a permissão."
+  "launcher.drag": "Arraste este cartão",
+  "launcher.drag.destination": "para a lista nos Ajustes",
+  "mcp.move": "Posicione o ponteiro na janela em foco do aplicativo informado. Use o nome exato do aplicativo e coordenadas lógicas a partir do canto superior esquerdo. Requer permissões de entrada e captura já concedidas."
 }

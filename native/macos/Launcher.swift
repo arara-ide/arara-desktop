@@ -67,14 +67,11 @@ enum DesktopGrant: Int, CaseIterable {
     var allow: String { "\(title).allow" }
     var detail: String { self == .accessibility ? "launcher.accessibility.detail" : "launcher.screen.detail" }
     var pane: URL { URL(string: "x-apple.systempreferences:com.apple.preference.security?\(self == .accessibility ? "Privacy_Accessibility" : "Privacy_ScreenCapture")")! }
-    var granted: Bool { self == .accessibility ? AXIsProcessTrusted() : CGPreflightScreenCaptureAccess() }
-
-    func request() -> Bool {
-        switch self {
-        case .accessibility: return AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
-        case .screen: return CGRequestScreenCaptureAccess()
-        }
+    func repairArguments(bundle: String?, authorized: Bool) -> [String]? {
+        guard !authorized, let bundle, bundle == "br.app.code.arara.desktop" else { return nil }
+        return ["reset", self == .accessibility ? "Accessibility" : "ScreenCapture", bundle]
     }
+    var granted: Bool { self == .accessibility ? AXIsProcessTrusted() : CGPreflightScreenCaptureAccess() }
 }
 
 enum DesktopSetupAction: Equatable {
@@ -108,14 +105,69 @@ struct DesktopSetupFlow {
     }
 }
 
-final class DesktopApplicationIcon: NSImageView, NSDraggingSource {
+final class DesktopDragCard: NSView, NSDraggingSource {
     let applicationURL: URL
 
-    init(applicationURL: URL) {
+    private let icon: NSImageView
+
+    init(applicationURL: URL, instruction: String, destination: String) {
         self.applicationURL = applicationURL
+        icon = NSImageView(image: DesktopBadge.logo ?? NSWorkspace.shared.icon(forFile: applicationURL.path))
         super.init(frame: .zero)
-        image = NSWorkspace.shared.icon(forFile: applicationURL.path)
-        imageScaling = .scaleProportionallyUpOrDown
+        let title = NSTextField(labelWithString: instruction)
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        title.textColor = Self.accent
+        let detail = NSTextField(labelWithString: destination)
+        detail.font = .systemFont(ofSize: 13)
+        let labels = NSStackView(views: [title, detail])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 3
+        let arrow = NSImageView()
+        arrow.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)
+        arrow.symbolConfiguration = .init(pointSize: 19, weight: .bold)
+        arrow.contentTintColor = Self.accent
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        for view in [icon, labels, arrow] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+            view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+        }
+        let margin: CGFloat = 15
+        let size = DesktopBadge.dock.width
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: size - 2 * DesktopBadge.inset),
+            icon.heightAnchor.constraint(equalTo: icon.widthAnchor),
+            heightAnchor.constraint(equalToConstant: size + 2 * margin),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: margin + DesktopBadge.inset),
+            labels.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: DesktopBadge.inset + 12),
+            labels.trailingAnchor.constraint(lessThanOrEqualTo: arrow.leadingAnchor, constant: -8),
+            arrow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24)
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(instruction + " " + destination)
+    }
+
+    private static let accent = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.50, green: 0.91, blue: 0.68, alpha: 1)
+            : NSColor(srgbRed: 0.04, green: 0.39, blue: 0.23, alpha: 1)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = DesktopBadge.outline(bounds)
+        NSColor.systemGreen.withAlphaComponent(0.09).setFill()
+        path.fill()
+        path.setLineDash([5, 4], count: 2, phase: 0)
+        Self.accent.withAlphaComponent(0.62).setStroke()
+        path.stroke()
+        let dock = icon.frame.insetBy(dx: -DesktopBadge.inset, dy: -DesktopBadge.inset)
+        DesktopBadge.drawRing(in: dock, accent: Self.accent)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -131,7 +183,10 @@ final class DesktopApplicationIcon: NSImageView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         let item = NSDraggingItem(pasteboardWriter: applicationURL as NSURL)
-        item.setDraggingFrame(bounds, contents: image)
+        let point = convert(event.locationInWindow, from: nil)
+        let size = icon.bounds.size
+        let origin = NSPoint(x: point.x - size.width / 2, y: point.y - size.height / 2)
+        item.setDraggingFrame(NSRect(origin: origin, size: size), contents: icon.image)
         beginDraggingSession(with: [item], event: event, source: self)
     }
 
@@ -150,7 +205,6 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var actions: [NSButton] = []
     private var opening = false
     private var installed = false
-    private var prompted: Set<DesktopGrant> = []
     private var timer: Timer?
 
     init(consumers: [(DesktopConsumer, URL)], catalog: [String: String] = desktopCatalog()) {
@@ -185,11 +239,8 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else {
             current = nil
         }
-        let icon = DesktopApplicationIcon(applicationURL: Bundle.main.bundleURL)
+        let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: Bundle.main.bundleURL.path))
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.setAccessibilityElement(true)
-        icon.setAccessibilityLabel(text("launcher.drag"))
-        icon.toolTip = text("launcher.drag")
         icon.widthAnchor.constraint(equalToConstant: 32).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 32).isActive = true
         let header = stack([icon, label(text("desktop.name"), style: .headline)], orientation: .horizontal, spacing: 8)
@@ -202,7 +253,6 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let title = current?.title ?? (installed ? "launcher.complete" : "launcher.install")
         progress.setAccessibilityLabel(text(title))
         var views: [NSView] = [header, progress, label(text(title), style: .title2)]
-        if installed && current != nil { views.append(label(text("launcher.drag"), style: .callout, secondary: true)) }
         actions = []
         func button(_ key: String, _ selector: Selector) -> NSButton {
             let button = NSButton(title: text(key), target: self, action: selector)
@@ -217,10 +267,15 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else if let current {
             let detail = current.detail
             views.append(label(text(detail), style: .body, secondary: true))
+            views.append(DesktopDragCard(applicationURL: Bundle.main.bundleURL, instruction: text("launcher.drag"), destination: text("launcher.drag.destination")))
             let allow = button("launcher.settings", #selector(allow(_:)))
             allow.tag = current.rawValue
             allow.setAccessibilityLabel(text(current.allow))
-            allow.toolTip = text("launcher.update")
+            views.append(label(text("launcher.update"), style: .footnote, secondary: true))
+            let repair = NSButton(title: text("launcher.repair"), target: self, action: #selector(repairPermission(_:)))
+            repair.tag = current.rawValue
+            repair.bezelStyle = .rounded
+            views.append(repair)
             _ = button("launcher.reveal", #selector(revealHelper))
         }
         actions.first?.keyEquivalent = "\r"
@@ -282,11 +337,28 @@ final class DesktopLauncher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func openPermission(_ grant: DesktopGrant) {
-        if prompted.insert(grant).inserted {
-            _ = grant.request()
-        }
         if !grant.granted {
             NSWorkspace.shared.open(grant.pane)
+        }
+    }
+
+    @objc private func repairPermission(_ sender: NSButton) {
+        guard installed, !opening, let grant = DesktopGrant(rawValue: sender.tag),
+              let arguments = grant.repairArguments(bundle: Bundle.main.bundleIdentifier, authorized: grant.granted) else { refresh(); return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        process.arguments = arguments
+        sender.isEnabled = false
+        process.terminationHandler = { process in
+            DispatchQueue.main.async {
+                sender.isEnabled = true
+                self.errorMessage?.isHidden = process.terminationStatus == 0
+                self.openPermission(grant)
+            }
+        }
+        do { try process.run() } catch {
+            sender.isEnabled = true
+            errorMessage?.isHidden = false
         }
     }
 

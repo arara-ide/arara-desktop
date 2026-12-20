@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { applicationVersion } from './version.mjs';
+import { desktopSigning } from './signing.mjs';
 import { copyBrowserCursor } from './browser-cursor.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -26,10 +27,11 @@ if (process.platform === 'darwin') {
   cpSync(join(root, 'assets/arara-desktop.icns'), join(bundle, 'Contents/Resources/arara-desktop.icns'));
   cpSync(join(root, 'src/locales'), join(bundle, 'Contents/Resources/locales'), { recursive: true });
   copyBrowserCursor(join(bundle, 'Contents/Resources'));
-  cpSync(join(root, 'assets/cursor.html'), join(bundle, 'Contents/Resources/cursor.html'));
+  for (const file of ['cursor.html', 'arara.svg']) cpSync(join(root, 'assets', file), join(bundle, 'Contents/Resources', file));
   writeFileSync(join(bundle, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>br.app.code.arara.desktop</string><key>CFBundleName</key><string>Arara Desktop</string><key>CFBundleExecutable</key><string>arara-desktop</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleIconFile</key><string>arara-desktop.icns</string><key>CFBundleVersion</key><string>${version}</string><key>CFBundleShortVersionString</key><string>${version}</string><key>LSUIElement</key><true/><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>`);
-  run('xcrun', ['swiftc', '-O', '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macosx13.0`, 'native/macos/main.swift', 'native/macos/Feedback.swift', 'native/macos/Notice.swift', 'native/macos/Capture.swift', 'native/macos/InputKeys.swift', 'native/macos/Responsibility.swift', 'native/macos/Launcher.swift', versionSource, '-o', executable]);
-  run('codesign', ['--force', '--sign', process.env.ARARA_DESKTOP_SIGN_IDENTITY || '-', '--identifier', 'br.app.code.arara.desktop', bundle]);
+  run('xcrun', ['swiftc', '-O', '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macosx13.0`, 'native/macos/main.swift', 'native/macos/Spotlight.swift', 'native/macos/Feedback.swift', 'native/macos/DesktopBadge.swift', 'native/macos/Notice.swift', 'native/macos/Capture.swift', 'native/macos/InputKeys.swift', 'native/macos/Responsibility.swift', 'native/macos/Launcher.swift', versionSource, '-o', executable]);
+  run('codesign', ['--force', ...desktopSigning(), '--identifier', 'br.app.code.arara.desktop', bundle]);
+  run('codesign', ['--verify', '--strict', '--deep', bundle]);
 } else if (process.platform === 'win32') {
   run('dotnet', ['publish', 'native/windows/AraraDesktop.csproj', '-c', 'Release', '-r', `win-${process.arch}`, '--self-contained', 'true', `-p:Version=${version}`, `-p:FileVersion=${fileVersion}`, '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-o', output]);
 } else if (process.platform === 'linux') {

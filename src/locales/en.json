@@ -10,7 +10,8 @@
   "launcher.screen.code": "Turn on Arara Code in the list.",
   "launcher.move": "Move to Applications and reopen.",
   "launcher.reveal": "Show in Finder",
-  "launcher.update": "Stopped after an update? Remove the app in Privacy & Security and allow it again.",
+  "launcher.update": "If Arara Desktop is already enabled, remove the entry for this permission and drag the card above to Settings.",
+  "launcher.repair": "Remove old entry",
   "launcher.code": "Use in Arara Code",
   "launcher.vibes": "Use in Arara Vibes",
   "launcher.install": "Move to Applications",
@@ -23,7 +24,11 @@
   "launcher.screen.allowed": "Screen Recording allowed",
   "launcher.apply": "Apply changes",
   "launcher.failed": "Could not open or restart the app. Try again.",
+  "control.active": "Controlling this computer",
+  "control.waiting": "Waiting for you to finish",
   "control.notice": "Arara is controlling this computer",
   "launcher.settings": "Open Settings",
-  "launcher.drag": "Drag the icon above into the Settings list. Then turn on the permission."
+  "launcher.drag": "Drag this card",
+  "launcher.drag.destination": "to the list in Settings",
+  "mcp.move": "Move the pointer in the focused window of the named application. Use the exact application name and logical coordinates from the top-left corner. Requires existing input and screen capture permissions."
 }

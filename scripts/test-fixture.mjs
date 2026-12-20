@@ -12,7 +12,8 @@ const accessible = process.argv.includes('--accessible');
 const canvas = process.argv.includes('--canvas');
 const scratch = mkdtempSync(join(tmpdir(), 'arara-desktop-fixture-'));
 const binary = process.env.ARARA_DESKTOP_EXECUTABLE ?? (process.platform === 'darwin' ? resolve('dist/Arara Desktop.app/Contents/MacOS/arara-desktop') : resolve(`dist/arara-desktop${process.platform === 'win32' ? '.exe' : ''}`));
-const probe = spawnSync(binary, [], { input: JSON.stringify({ version: 1, action: 'status' }) + '\n', encoding: 'utf8', timeout: 12000 });
+const nativeArgs = process.platform === 'darwin' ? ['--disclaim'] : [];
+const probe = spawnSync(binary, nativeArgs, { input: JSON.stringify({ version: 1, action: 'status' }) + '\n', encoding: 'utf8', timeout: 12000 });
 assert.equal(probe.status, 0, probe.stderr);
 const capabilities = JSON.parse(probe.stdout.trim()).result;
 assert.equal(capabilities?.input, true, 'An unlocked graphical session and native input permission are required');
@@ -39,13 +40,14 @@ const manager = process.platform === 'linux' ? spawn('openbox', [], { stdio: 'ig
 const eventFile = join(scratch, 'events.log');
 const fixtureApp = process.platform === 'darwin' ? resolve(fixtureBinary, '../../..') : undefined;
 const pidFile = join(scratch, 'fixture.pid');
-const fixture = spawn(fixtureApp ? 'open' : fixtureBinary, fixtureApp ? ['-n', '-a', fixtureApp, '--stdout', eventFile, '--stderr', join(scratch, 'fixture.log'), '--args', '--pid-file', pidFile] : fixtureArgs, { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ARARA_DESKTOP_FIXTURE_DATA: scratch } });
+const controlFile = join(scratch, 'preferences.control');
+const fixture = spawn(fixtureApp ? 'open' : fixtureBinary, fixtureApp ? ['-n', '-a', fixtureApp, '--stdout', eventFile, '--stderr', join(scratch, 'fixture.log'), '--args', '--pid-file', pidFile, '--preferences-control', controlFile, ...(process.argv.includes('--large-tree') ? ['--large-tree'] : [])] : fixtureArgs, { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ARARA_DESKTOP_FIXTURE_DATA: scratch } });
 let fixturePid;
 const events = [];
 const readEvents = () => { if (process.platform === 'darwin' && existsSync(eventFile)) { events.length = 0; for (const line of readFileSync(eventFile, 'utf8').trim().split('\n')) { const [kind, at] = line.split(':'); events.push({ kind, at: Number(at) }); } } };
 const eventLines = createInterface({ input: fixture.stdout });
 eventLines.on('line', line => { const [kind, at] = line.split(':'); events.push({ kind, at: Number(at) }); });
-const native = spawn(binary, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+const native = spawn(binary, nativeArgs, { stdio: ['pipe', 'pipe', 'inherit'] });
 const lines = createInterface({ input: native.stdout });
 const pending = []; lines.on('line', line => pending.shift()?.(JSON.parse(line)));
 const call = request => new Promise((resolve, reject) => {
@@ -67,11 +69,57 @@ try {
   console.log('PASS isolated fixture window found');
   let windowId = windows[0].windowId;
   ok(await call({ action: 'focus_window', windowId })); await sleep(300);
+  if (process.platform === 'darwin' && process.argv.includes('--large-tree')) {
+    const first = ok(await call({ action: 'take_snapshot', windowId }));
+    assert.equal(first.nextOffset, 100);
+    const second = ok(await call({ action: 'take_snapshot', windowId, offset: first.nextOffset }));
+    assert.ok(second.nodes.length >= 25);
+    const entries = [...first.nodes, ...second.nodes];
+    assert.ok(!JSON.stringify(entries).includes('fixture-secret'));
+    assert.equal(new Set(entries.map(item => item.value || item.name).filter(name => /^Entry [0-9]+$/.test(name))).size, 125);
+    console.log('PASS 125 accessible labels across pages, secure field excluded');
+  }
+  if (!canvas && (process.platform !== 'linux' || accessible)) {
+    const first = ok(await call({ action: 'take_snapshot', windowId, limit: 1 }));
+    assert.equal(first.nextOffset, 1);
+    const second = ok(await call({ action: 'take_snapshot', windowId, offset: first.nextOffset, limit: 1 }));
+    assert.equal(second.nodes.length, 1);
+    assert.notEqual(second.nodes[0].uid, first.nodes[0].uid);
+    if (process.platform === 'darwin') {
+      const menus = ok(await call({ action: 'take_snapshot', windowId, scope: 'menus' }));
+      assert.ok(menus.nodes.some(node => node.name === 'Fixture Settings'));
+    }
+  }
   const snapshot = ok(await call({ action: 'take_snapshot', windowId }));
   assert.ok(!JSON.stringify(snapshot).includes('fixture-secret'));
   if (!canvas && (process.platform !== 'linux' || accessible)) {
     const repeated = ok(await call({ action: 'take_snapshot', windowId }));
     assert.deepEqual(repeated.nodes.map(node => node.uid), snapshot.nodes.map(node => node.uid), 'Unchanged controls must keep stable identifiers for compact diffs');
+    assert.equal(snapshot.nodes.find(node => node.name === 'Delayed fixture')?.enabled, false);
+    if (process.platform === 'darwin') {
+      assert.ok(repeated.nodes.find(node => node.name === 'Apply fixture')?.bounds.width > 0);
+      const settings = repeated.nodes.find(node => node.role === 'AXMenuItem' && node.name === 'Fixture Settings');
+      assert.ok(settings?.operations.includes('press'));
+      ok(await call({ action: 'act', windowId, uid: settings.uid, operation: 'press' }));
+      const changed = ok(await call({ action: 'take_snapshot', windowId }));
+      assert.ok(changed.nodes.some(node => node.value === 'Settings opened' || node.name === 'Settings opened'));
+      const opener = changed.nodes.find(node => node.name === 'Open preferences');
+      assert.ok(opener?.operations.includes('press'));
+      writeFileSync(controlFile, '500 1');
+      const pressed = ok(await call({ action: 'act', windowId, uid: opener.uid, operation: 'press' }));
+      assert.ok(pressed.settledMs < 300, `repeated value changes must not hold the settle to its limit: ${pressed.settledMs}`);
+      let panel;
+      for (let attempt = 0; attempt < 20 && !panel; attempt++) {
+        panel = ok(await call({ action: 'take_snapshot', windowId })).nodes.find(node => node.name === 'Save preferences' && node.enabled);
+        if (!panel) await sleep(100);
+      }
+      readEvents();
+      assert.ok(panel, 'the delayed preferences panel appears in the same window');
+      assert.equal(events.filter(event => event.kind === 'preferences_requested').length, 1);
+      assert.equal(events.filter(event => event.kind === 'preferences_shown').length, 1);
+      process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGUSR1');
+      console.log('PASS delayed preferences panel opened once; progress updates do not hold the settle');
+    }
     const input = snapshot.nodes.find(node => node.name === 'Fixture input'); assert.ok(input);
     ok(await call({ action: 'act', windowId, uid: input.uid, operation: 'set_value', value: 'Isolated test' }));
     assert.ok((await call({ action: 'act', windowId, uid: input.uid, operation: 'set_value', value: 'stale' })).error);
@@ -80,6 +128,17 @@ try {
     ok(await call({ action: 'act', windowId, uid: button.uid, operation: 'press' }));
     const result = ok(await call({ action: 'take_snapshot', windowId }));
     assert.ok(result.nodes.some(node => String(node.value ?? node.name).includes('Applied: Isolated test')));
+    const targets = ok(await call({ action: 'take_snapshot', windowId }));
+    const steps = ['Apply fixture', 'Delayed fixture'].map(name => ({ action: 'act', operation: 'press', uid: targets.nodes.find(node => node.name === name).uid }));
+    const batch = ok(await call({ action: 'batch', windowId, steps }));
+    assert.equal(batch.completed, 2, JSON.stringify(batch));
+    assert.equal(batch.results.length, 2);
+    const partial = ok(await call({ action: 'batch', windowId, steps: [{ action: 'wait', durationMs: 1 }, ...steps] }));
+    assert.equal(partial.completed, 1);
+    assert.equal(partial.failedStep, 1);
+    assert.equal(partial.error, 'stale');
+    const after = ok(await call({ action: 'take_snapshot', windowId }));
+    assert.ok(after.nodes.some(node => String(node.value ?? node.name).includes('Batch completed')));
   }
   console.log(canvas ? 'PASS native canvas target discovery' : 'PASS native semantic flow');
   const frame = ok(await call({ action: 'take_screenshot', windowId }));
@@ -123,8 +182,11 @@ try {
     await sleep(150); readEvents();
     assert.ok(events.some(event => event.kind === 'key_chord'), 'Command-Shift-G must reach the app as a modified shortcut');
     await sleep(10500);
-    assert.equal(visibleFeedback(), 0, 'The cursor overlay must fade out after ten seconds without movement');
-    assert.equal(visibleNotice(), 1, 'The control notice must stay until the control ends');
+    assert.equal(visibleFeedback(), 1);
+    assert.equal(visibleNotice(), 1);
+    await sleep(5000);
+    assert.equal(visibleFeedback(), 0, 'The cursor must fade after fifteen idle seconds');
+    assert.equal(visibleNotice(), 0, 'The notice must fade after fifteen idle seconds');
     const moveFrame = ok(await call({ action: 'take_screenshot', windowId }));
     ok(await call({ action: 'input', windowId, frameId: moveFrame.frameId, operation: 'move', x: Math.round(moveFrame.coordinateWidth / 2), y: Math.round(moveFrame.coordinateHeight / 2) }));
     assert.equal(visibleFeedback(), 1);
@@ -158,7 +220,7 @@ try {
     windowId = afterDialog.find(window => window.title === 'Arara Desktop Fixture').windowId;
     ok(await call({ action: 'focus_window', windowId }));
     console.log('PASS native animated scroll and Unicode typing on the real canvas');
-    console.log('PASS real cursor overlay, ten-second idle fade and turn-stop fade');
+    console.log('PASS real cursor overlay, fifteen-second idle fade and turn-stop fade');
     console.log('PASS focused native file sheet discovery, accessibility, capture, input and close');
   }
   const secondFrame = ok(await call({ action: 'take_screenshot', windowId }));

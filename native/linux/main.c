@@ -2,6 +2,7 @@
 #include "json.h"
 #include "portal.h"
 #include "platform.h"
+#include "readiness.h"
 #include <gio/gdesktopappinfo.h>
 #include <fcntl.h>
 #include <X11/Xatom.h>
@@ -66,6 +67,7 @@ static void (*atspi_timeout_fn)(int, int);
 static void *(*desktop_fn)(int);
 static int (*count_fn)(void *, void *);
 static void *(*child_fn)(void *, int, void *);
+static char *(*description_fn)(void *, void *);
 static char *(*name_fn)(void *, void *);
 static char *(*role_fn)(void *, void *);
 static unsigned int (*pid_fn)(void *, void *);
@@ -104,6 +106,7 @@ static void load_atspi(void) {
   LOAD(desktop_fn, "atspi_get_desktop");
   LOAD(count_fn, "atspi_accessible_get_child_count");
   LOAD(child_fn, "atspi_accessible_get_child_at_index");
+  *(void **)(&description_fn) = dlsym(atspi_lib, "atspi_accessible_get_description");
   LOAD(name_fn, "atspi_accessible_get_name");
   LOAD(role_fn, "atspi_accessible_get_role_name");
   LOAD(pid_fn, "atspi_accessible_get_process_id");
@@ -472,7 +475,42 @@ static void document_metadata(int index) {
   while (head < tail)
     unref_fn(queue[head++]);
 }
-static const char *snapshot(int index) {
+enum { StateBusy = 3, StateDefunct = 6, StateEnabled = 8, StateSensitive = 24 };
+
+static int control_ready(void *element) {
+  void *state = state_fn(element);
+  if (!state)
+    return -1;
+  int ready = control_state(contains_fn(state, StateDefunct),
+                            contains_fn(state, StateBusy),
+                            contains_fn(state, StateEnabled),
+                            contains_fn(state, StateSensitive));
+  unref_fn(state);
+  return ready;
+}
+
+static const char *await_control(void *element, int index, int wait) {
+  double deadline = monotonic_time() + (wait ? 0.8 : 0);
+  for (;;) {
+    if (interrupted())
+      return "cancelled";
+    if (!window_active(index))
+      return "focus";
+    clear_cache_fn(element);
+    int ready = control_ready(element);
+    if (ready > 0)
+      return NULL;
+    if (ready < 0 || monotonic_time() >= deadline)
+      return "stale";
+    g_usleep(20000);
+  }
+}
+
+static const char *snapshot(int index, Json request) {
+  int offset = number(request, "offset", 0), limit = number(request, "limit", 100);
+  if (offset < 0 || offset > 10000 || limit < 1 || limit > 100)
+    return "unsupported";
+  int skipped = 0, bounded = 0;
   if (windows[index].screen) {
     Rectangle box;
     if (!window_bounds(index, &box))
@@ -506,7 +544,7 @@ static const char *snapshot(int index) {
   printf("{\"nodes\":[");
   int comma = 0;
   double started = monotonic_time();
-  while (head < tail && node_count < 100 && !cancelled &&
+  while (head < tail && node_count < limit && !cancelled &&
          monotonic_time() - started < 3) {
     int position = head++;
     void *element = queue[position];
@@ -516,6 +554,27 @@ static const char *snapshot(int index) {
       if (name)
         free_fn(name);
       free_fn(role);
+      unref_fn(element);
+      continue;
+    }
+    int count = count_fn(element, NULL);
+    int n = 0;
+    if (depth[position] < 24)
+      for (; n < count && n < 600 && tail < 600 && !cancelled && monotonic_time() - started < 3; n++) {
+        void *child = child_fn(element, n, NULL);
+        if (child) {
+          queue[tail] = child;
+          depth[tail++] = depth[position] + 1;
+        }
+      }
+    if (n < count)
+      bounded = 1;
+    if (skipped < offset) {
+      skipped++;
+      if (name)
+        free_fn(name);
+      if (role)
+        free_fn(role);
       unref_fn(element);
       continue;
     }
@@ -544,7 +603,16 @@ static const char *snapshot(int index) {
     quoted(role, 100);
     printf(",\"name\":");
     quoted(name, 160);
-    printf(",\"enabled\":true,\"operations\":[");
+    if (description_fn && role) {
+      char *description = description_fn(element, NULL);
+      if (description && *description && (!name || strcmp(description, name))) {
+        printf(",\"description\":");
+        quoted(description, 160);
+      }
+      if (description)
+        free_fn(description);
+    }
+    printf(",\"enabled\":%s,\"operations\":[", control_ready(element) > 0 ? "true" : "false");
     int operation = 0;
     if (action && actions_fn(action, NULL) > 0) {
       printf("\"press\"");
@@ -557,15 +625,6 @@ static const char *snapshot(int index) {
     if (component)
       printf("%s\"focus\"", operation ? "," : "");
     printf("]}");
-    int count = count_fn(element, NULL);
-    if (depth[position] < 12)
-      for (int n = 0; n < count && n < 100 && tail < 600; n++) {
-        void *child = child_fn(element, n, NULL);
-        if (child) {
-          queue[tail] = child;
-          depth[tail++] = depth[position] + 1;
-        }
-      }
     if (action)
       unref_fn(action);
     if (editable)
@@ -577,12 +636,15 @@ static const char *snapshot(int index) {
     if (name)
       free_fn(name);
   }
-  int truncated = head < tail;
+  int more = head < tail && node_count == limit;
+  int truncated = head < tail || bounded;
   while (head < tail)
     unref_fn(queue[head++]);
   for (int n = 0; n < previous_count; n++)
     unref_fn(previous[n].element);
   printf("],\"truncated\":%s", truncated ? "true" : "false");
+  if (more)
+    printf(",\"nextOffset\":%d", offset + node_count);
   Rectangle box;
   if (!display && portal_input_ready() && window_active(index) &&
       window_bounds(index, &box)) {
@@ -1070,7 +1132,7 @@ static const char *input(Json request, int index) {
   return NULL;
 }
 static const char *batch(Json request, int index);
-static const char *node_action(Json request, int index, const char *action);
+static const char *node_action(Json request, int index, const char *action, int wait);
 static const char *execute(Json request) {
   portal_poll();
   char action[200];
@@ -1170,7 +1232,7 @@ static const char *execute(Json request) {
         }
     }
     if (!strcmp(action, "take_snapshot"))
-      return snapshot(index);
+      return snapshot(index, request);
     if (!strcmp(action, "take_screenshot"))
       return screenshot(index);
     if (!strcmp(action, "input"))
@@ -1247,16 +1309,16 @@ static const char *execute(Json request) {
     return NULL;
   }
   if (!strcmp(action, "take_snapshot"))
-    return snapshot(index);
+    return snapshot(index, request);
   if (!strcmp(action, "take_screenshot"))
     return screenshot(index);
   if (!strcmp(action, "input"))
     return input(request, index);
   if (!strcmp(action, "batch"))
     return batch(request, index);
-  return node_action(request, index, action);
+  return node_action(request, index, action, 0);
 }
-static const char *node_action(Json request, int index, const char *action) {
+static const char *node_action(Json request, int index, const char *action, int wait) {
   char uid[200];
   text(member(request, "uid"), uid, sizeof(uid));
   NodeRef *node = NULL;
@@ -1265,9 +1327,14 @@ static const char *node_action(Json request, int index, const char *action) {
       node = &nodes[i];
   if (!node)
     return "stale";
+  if (!strcmp(action, "act")) {
+    const char *error = await_control(node->element, index, wait);
+    if (error)
+      return error;
+  }
   char *name = name_fn(node->element, NULL);
   char *role = role_fn(node->element, NULL);
-  int stale = !name || strcmp(name, node->name);
+  int stale = !role || !name || strcmp(name, node->name);
   int secure = role && strstr(role, "password");
   if (name)
     free_fn(name);
@@ -1295,6 +1362,8 @@ static const char *node_action(Json request, int index, const char *action) {
   }
   if (strcmp(action, "act"))
     return "unsupported";
+  if (interrupted())
+    return "cancelled";
   if (!window_active(index))
     return "focus";
   char operation[200];
@@ -1350,18 +1419,18 @@ static const char *batch(Json request, int index) {
     text(member(step, "action"), kind, sizeof(kind));
     if (count)
       printf(",");
-    if (cancelled)
+    if (interrupted())
       error = "cancelled";
     else if (!strcmp(kind, "input"))
       error = input(step, index);
     else if (!strcmp(kind, "act"))
-      error = windows[index].screen ? "unsupported" : node_action(step, index, "act");
+      error = windows[index].screen ? "unsupported" : node_action(step, index, "act", count > 0);
     else if (!strcmp(kind, "wait")) {
       int duration = number(step, "durationMs", -1);
       if (duration < 0 || duration > 2000)
         error = "unsupported";
       for (int waited = 0; !error && waited < duration; waited += 10) {
-        if (cancelled)
+        if (interrupted())
           error = "cancelled";
         struct timespec delay = {0, 10000000};
         nanosleep(&delay, NULL);

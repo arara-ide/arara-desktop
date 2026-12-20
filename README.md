@@ -51,3 +51,33 @@ Nenhum adapter pode garantir que um jogo aceite input sintético; confirme o efe
 ## Marca
 
 A arara com gradiente verde em `assets/arara.svg` usa a geometria pública de `arara-code/branding/icons/arara.svg`. Os arquivos PNG, ICNS e ICO são derivados versionados. `PLAYWRIGHT_PATH=<caminho de desenvolvimento do Playwright> npm run build:icons` os regenera; o renderizador é ferramenta de desenvolvimento, sem dependência de runtime do adapter. O bundle macOS, o executável Windows e o pacote Linux incluem seus ícones.
+
+## MCP local no Codex
+
+Com Node.js disponível, registre o servidor pelo caminho absoluto do checkout e
+do helper nativo:
+
+```sh
+codex mcp add arara-desktop -- "$(command -v node)" \
+  "/caminho/arara-desktop/scripts/mcp.mjs" \
+  "/caminho/para/o/helper/arara-desktop"
+codex mcp get arara-desktop
+```
+
+No macOS, use o executável em `Arara Desktop.app/Contents/MacOS/arara-desktop`.
+Se a IDE inclui o helper, a pasta do bundle fica em `Contents/Helpers` da IDE.
+No Windows, use o executável `arara-desktop.exe`.
+
+Abra uma nova sessão do Codex depois do registro. A ferramenta `move_cursor`
+recebe `application` (nome exato reportado pelo adapter), `x` e `y` (coordenadas
+lógicas inteiras a partir do canto superior esquerdo da janela em foco).
+O helper precisa ter entrada e captura disponíveis no sistema. Confirme que a
+janela desejada tem foco antes de solicitar o movimento. No Wayland, o uso
+depende das capacidades já disponíveis no processo do helper. O MCP não inicia
+a configuração do portal.
+
+Para verificar o MCP com um helper nativo sem mover o cursor:
+
+```sh
+ARARA_MCP_TEST_HELPER="/caminho/para/o/helper/arara-desktop" npx vitest run scripts/mcp.test.mjs
+```

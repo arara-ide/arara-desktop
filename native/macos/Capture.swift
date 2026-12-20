@@ -13,12 +13,29 @@ func captureWindow(_ number: CGWindowID, size: CGSize) -> CGImage? {
 }
 
 @available(macOS 14.0, *)
+actor ShareableWindows {
+    static let shared = ShareableWindows()
+    private var windows: [CGWindowID: SCWindow] = [:]
+    private var fetched = Date.distantPast
+
+    func window(_ number: CGWindowID, aspect: CGFloat) async -> SCWindow? {
+        if Date().timeIntervalSince(fetched) < 2, let window = windows[number], window.frame.height > 0, abs(window.frame.width / window.frame.height - aspect) < 0.01 { return window }
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return nil }
+        windows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+        fetched = Date()
+        return windows[number]
+    }
+
+    func forget() { fetched = .distantPast }
+}
+
+@available(macOS 14.0, *)
 func captureWithScreenCaptureKit(_ number: CGWindowID, size: CGSize) -> CGImage? {
     let done = DispatchSemaphore(value: 0)
     var result: CGImage?
     Task.detached {
         defer { done.signal() }
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true), let window = content.windows.first(where: { $0.windowID == number }) else { return }
+        guard let window = await ShareableWindows.shared.window(number, aspect: size.width / max(1, size.height)) else { return }
         let configuration = SCStreamConfiguration()
         configuration.width = Int(size.width)
         configuration.height = Int(size.height)
@@ -26,6 +43,7 @@ func captureWithScreenCaptureKit(_ number: CGWindowID, size: CGSize) -> CGImage?
         configuration.scalesToFit = true
         configuration.ignoreShadowsSingleWindow = true
         result = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: configuration)
+        if result == nil { await ShareableWindows.shared.forget() }
     }
     return done.wait(timeout: .now() + 5) == .timedOut ? nil : result
 }
