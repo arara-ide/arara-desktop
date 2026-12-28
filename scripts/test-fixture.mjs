@@ -91,6 +91,7 @@ try {
     }
   }
   const snapshot = ok(await call({ action: 'take_snapshot', windowId }));
+  if (process.platform === 'darwin') assert.equal(snapshot.application, application);
   assert.ok(!JSON.stringify(snapshot).includes('fixture-secret'));
   if (!canvas && (process.platform !== 'linux' || accessible)) {
     const repeated = ok(await call({ action: 'take_snapshot', windowId }));
@@ -143,6 +144,10 @@ try {
   console.log(canvas ? 'PASS native canvas target discovery' : 'PASS native semantic flow');
   const frame = ok(await call({ action: 'take_screenshot', windowId }));
   assertFixtureImage(frame.images[0], process.platform);
+  if (process.platform === 'darwin') {
+    assert.equal(frame.frameTtlMs, 15000);
+    assert.ok(Math.abs(frame.imageScale - frame.width / frame.coordinateWidth) < 1e-9);
+  }
   ok(await call({ action: 'input', windowId, frameId: frame.frameId, operation: 'click', x: Math.round(frame.coordinateWidth * 0.6), y: Math.round(frame.coordinateHeight * 0.8), durationMs: 300 }));
   await sleep(100);
   console.log('PASS native mouse hold completed');

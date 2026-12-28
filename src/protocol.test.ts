@@ -6,6 +6,8 @@ describe('native input boundaries', () => {
   it.each([{ operation: 'click', x: 5, y: 10, durationMs: 3000 }, { operation: 'keys', keys: ['W', 'SHIFT'], durationMs: 5000 }, { operation: 'relative_move', dx: 20, dy: -10 }, { operation: 'text', value: 'hello' }])('supports bounded native input %j', input => expect(validateRequest({ ...base, ...input })).toEqual({ ...base, ...input }));
   it('accepts bounded pixel scroll and rejects empty, fractional and excessive deltas', () => {
     expect(validateRequest({ ...base, operation: 'scroll', dy: 600 })).toMatchObject({ operation: 'scroll', dy: 600 });
+    expect(validateRequest({ ...base, operation: 'click', x: 1, y: 1, pace: 'fast' })).toMatchObject({ pace: 'fast' });
+    expect(() => validateRequest({ ...base, operation: 'click', x: 1, y: 1, pace: 'slow' })).toThrow('invalid_request');
     for (const delta of [{}, { dy: 0 }, { dy: 1.5 }, { dx: 2001 }, { dy: Infinity }]) expect(() => validateRequest({ ...base, operation: 'scroll', ...delta })).toThrow('invalid_request');
   });
   it('validates batch steps against the same single-step boundaries', () => {
