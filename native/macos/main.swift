@@ -37,11 +37,11 @@ func invalidateElements() {
 }
 
 
-func feedback(_ point: CGPoint, _ ref: WindowRef, click: Bool = false) throws {
+func feedback(_ point: CGPoint, _ ref: WindowRef, click: Bool = false, fast: Bool = false) throws {
     repeat {
         try waitForUser()
         guard focused(ref) else { throw DesktopFailure(code: "focus") }
-        DesktopFeedback.shared.move(point, pid: ref.pid, click: click)
+        DesktopFeedback.shared.move(point, pid: ref.pid, click: click, fast: fast)
     } while activity.waiting()
     guard !isCancelled() else { throw DesktopFailure(code: "cancelled") }
     guard focused(ref) else { throw DesktopFailure(code: "focus") }
@@ -53,6 +53,7 @@ struct FrameRef {
     let visual: Bool
 }
 var frames: [String: FrameRef] = [:]
+let frameLifetimeSeconds = 15.0
 func rememberFrame(_ window: String, bounds: CGRect, visual: Bool) -> String {
     let id = UUID().uuidString
     frames = [id: FrameRef(window: window, bounds: bounds, created: Date(), visual: visual)]
@@ -410,6 +411,7 @@ func snapshot(_ id: String, request: [String: Any] = [:]) throws -> [String: Any
     elements = retained
     previousElements = retained
     var result: [String: Any] = ["windowId": id, "nodes": nodes, "truncated": truncated, "inputFrameId": inputFrameId, "scope": scope, "accessibility": !roots.isEmpty]
+    if let application = NSRunningApplication(processIdentifier: ref.pid)?.bundleIdentifier { result["application"] = application }
     if nodes.count == limit && head < queue.count { result["nextOffset"] = offset + nodes.count }
     return result
 }
@@ -527,7 +529,7 @@ func act(_ request: [String: Any], afterMutation: Bool = false) throws -> [Strin
     let operation = request["operation"] as? String ?? ""
     let (ref, item) = try readyTarget(request, operation: operation, afterMutation: afterMutation)
     if item.role != kAXMenuItemRole, let rect = try? bounds(WindowRef(pid: ref.pid, element: item.element)) {
-        try feedback(CGPoint(x: rect.midX, y: rect.midY), ref, click: operation == "press")
+        try feedback(CGPoint(x: rect.midX, y: rect.midY), ref, click: operation == "press", fast: request["pace"] as? String == "fast")
     }
     try waitForUser()
     let (_, current) = try target(request)
@@ -596,7 +598,7 @@ func screenshot(_ request: [String: Any]) throws -> [String: Any] {
     CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
     guard CGImageDestinationFinalize(destination), data.length < 4000000 else { throw DesktopFailure(code: "failed") }
     let frameId = rememberFrame(id, bounds: rect, visual: true)
-    return ["frameId": frameId, "windowId": id, "width": width, "height": height, "coordinateWidth": rect.width, "coordinateHeight": rect.height, "images": [["data": data.base64EncodedString(), "mimeType": "image/jpeg"]]]
+    return ["frameId": frameId, "windowId": id, "width": width, "height": height, "coordinateWidth": rect.width, "coordinateHeight": rect.height, "imageScale": rect.width > 0 ? Double(width) / Double(rect.width) : 1.0, "frameTtlMs": Int(frameLifetimeSeconds * 1000), "images": [["data": data.base64EncodedString(), "mimeType": "image/jpeg"]]]
 }
 
 let keyCodes: [String: CGKeyCode] = ["A": 0, "S": 1, "D": 2, "F": 3, "H": 4, "G": 5, "Z": 6, "X": 7, "C": 8, "V": 9, "B": 11, "Q": 12, "W": 13, "E": 14, "R": 15, "Y": 16, "T": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29, "O": 31, "U": 32, "I": 34, "P": 35, "L": 37, "J": 38, "K": 40, "N": 45, "M": 46, "ENTER": 36, "TAB": 48, "SPACE": 49, "COMMA": 43, "BACKSPACE": 51, "ESCAPE": 53, "META": 55, "SHIFT": 56, "ALT": 58, "CTRL": 59, "LEFT": 123, "RIGHT": 124, "DOWN": 125, "UP": 126]
@@ -638,7 +640,7 @@ func waitForUser() throws -> Bool {
 
 func checkedFrame(_ request: [String: Any]) throws -> (WindowRef, FrameRef) {
     let ref = try window(request["windowId"] as? String ?? "")
-    guard let frame = frames[request["frameId"] as? String ?? ""], frame.window == request["windowId"] as? String, Date().timeIntervalSince(frame.created) < 15, try bounds(ref) == frame.bounds else { throw DesktopFailure(code: "stale") }
+    guard let frame = frames[request["frameId"] as? String ?? ""], frame.window == request["windowId"] as? String, Date().timeIntervalSince(frame.created) < frameLifetimeSeconds, try bounds(ref) == frame.bounds else { throw DesktopFailure(code: "stale") }
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == ref.pid else { throw DesktopFailure(code: "focus") }
     guard focused(ref) else { throw DesktopFailure(code: "focus") }
     if let focusedElement = try focusedAttribute(ref.pid, kAXFocusedUIElementAttribute), CFGetTypeID(focusedElement) == AXUIElementGetTypeID(), secure(focusedElement as! AXUIElement) { throw DesktopFailure(code: "secure") }
@@ -666,7 +668,7 @@ func input(_ request: [String: Any]) throws -> [String: Any] {
     if operation == "move" || operation == "click" {
         guard let x = request["x"] as? Double, let y = request["y"] as? Double, x.isFinite, y.isFinite, x >= 0, y >= 0, x < frame.bounds.width, y < frame.bounds.height else { throw DesktopFailure(code: "unsupported") }
         let point = CGPoint(x: frame.bounds.minX + x, y: frame.bounds.minY + y)
-        try feedback(point, ref, click: operation == "click")
+        try feedback(point, ref, click: operation == "click", fast: request["pace"] as? String == "fast")
         _ = try checkedFrame(request)
         CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?.postDesktopEvent()
         if operation == "click" {
@@ -844,6 +846,8 @@ func execute(_ request: [String: Any]) throws -> [String: Any] {
     case "focus_window":
         let ref = try window(request["windowId"] as? String ?? "")
         guard let app = NSRunningApplication(processIdentifier: ref.pid) else { throw DesktopFailure(code: "stale") }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == ref.pid, let raw = try? focusedAttribute(ref.pid, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID(),
+           ref.element.map({ !CFEqual(raw, $0) }) ?? true, isModalWindow(WindowRef(pid: ref.pid, element: (raw as! AXUIElement))) { throw DesktopFailure(code: "focus") }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != ref.pid {
             if let identifier = app.bundleIdentifier, let url = app.bundleURL,
                NSRunningApplication.runningApplications(withBundleIdentifier: identifier).count == 1,
@@ -889,6 +893,7 @@ if CommandLine.arguments.contains("--permissions") || !hasInputPipe && isatty(ST
     runDesktopLauncher()
 }
 
+for (key, _) in ProcessInfo.processInfo.environment where desktopInheritedRuntimeVariable(key) { unsetenv(key) }
 signal(SIGTERM, SIG_IGN)
 signal(SIGINT, SIG_IGN)
 let terminationQueue = DispatchQueue(label: "desktop.signals")

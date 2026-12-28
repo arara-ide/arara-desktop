@@ -167,3 +167,7 @@ func desktopChildAttributes(_ role: String) -> [String] {
     default: return []
     }
 }
+
+func desktopInheritedRuntimeVariable(_ key: String) -> Bool {
+    key.hasPrefix("ELECTRON_") || key.hasPrefix("VSCODE_") || key == "NODE_OPTIONS"
+}

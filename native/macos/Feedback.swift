@@ -9,6 +9,7 @@ final class FeedbackPanel: NSPanel {
 final class DesktopFeedback: NSObject, WKNavigationDelegate {
     static let shared = DesktopFeedback()
     static let travelLimitMs = 200
+    static let fastTravelLimitMs = 80
     private var panel: FeedbackPanel?
     private var view: WKWebView?
     private var loaded = false
@@ -57,17 +58,17 @@ final class DesktopFeedback: NSObject, WKNavigationDelegate {
         return true
     }
 
-    func move(_ point: CGPoint, pid: pid_t, click: Bool = false) {
+    func move(_ point: CGPoint, pid: pid_t, click: Bool = false, fast: Bool = false) {
         let finished = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
-            self.animate(point, pid: pid, click: click, finished: finished)
+            self.animate(point, pid: pid, click: click, fast: fast, finished: finished)
         }
         if finished.wait(timeout: .now() + 2) == .timedOut {
             DispatchQueue.main.async { if self.inFlight === finished { self.hide() } }
         }
     }
 
-    private func animate(_ point: CGPoint, pid: pid_t?, click: Bool, finished: DispatchSemaphore? = nil) {
+    private func animate(_ point: CGPoint, pid: pid_t?, click: Bool, fast: Bool = false, finished: DispatchSemaphore? = nil) {
         guard self.prepare() else { finished?.signal(); return }
         inFlight?.signal()
         inFlight = finished
@@ -83,7 +84,7 @@ final class DesktopFeedback: NSObject, WKNavigationDelegate {
         }
         let run = {
             guard self.revision == revision else { finished?.signal(); return }
-            self.view?.callAsyncJavaScript("AraraCursor.render({active:true,externalClock:true}); await AraraCursor.moveTo(x,y,speed,maxMs); if(click) await AraraCursor.press();", arguments: ["speed": pid == nil ? 3 : 1, "maxMs": pid == nil ? 0 : DesktopFeedback.travelLimitMs, "x": point.x - self.origin.x, "y": point.y - self.origin.y, "click": click], in: nil, in: .page) { _ in
+            self.view?.callAsyncJavaScript("AraraCursor.render({active:true,externalClock:true}); await AraraCursor.moveTo(x,y,speed,maxMs); if(click) { const pressed = AraraCursor.press(); if(!fast) await pressed; }", arguments: ["speed": pid == nil ? 3 : fast ? 2 : 1, "maxMs": pid == nil ? 0 : fast ? DesktopFeedback.fastTravelLimitMs : DesktopFeedback.travelLimitMs, "fast": fast, "x": point.x - self.origin.x, "y": point.y - self.origin.y, "click": click], in: nil, in: .page) { _ in
                 if self.revision == revision {
                     self.clock?.invalidate()
                     self.clock = nil

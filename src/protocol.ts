@@ -6,13 +6,13 @@ export type NativeAction = typeof ACTIONS[number];
 export interface NativeRequest {
   version: 1; action: NativeAction; application?: string; windowId?: string; uid?: string;
   frameId?: string; operation?: string; value?: string; x?: number; y?: number;
-  dx?: number; dy?: number; durationMs?: number; button?: 'left' | 'right' | 'middle'; keys?: string[]; limit?: number; offset?: number; steps?: BatchStep[];
+  dx?: number; dy?: number; durationMs?: number; button?: 'left' | 'right' | 'middle'; keys?: string[]; limit?: number; offset?: number; steps?: BatchStep[]; pace?: 'fast';
 }
 export type BatchStep = Omit<NativeRequest, 'version' | 'action' | 'windowId' | 'steps'> & { action: typeof BATCH_STEP_ACTIONS[number] };
 export function validateRequest(value: unknown): NativeRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_request');
   const input = value as Record<string, unknown>;
-  const allowed = new Set(['version', 'action', 'application', 'windowId', 'uid', 'frameId', 'operation', 'value', 'x', 'y', 'dx', 'dy', 'durationMs', 'button', 'keys', 'limit', 'offset', 'steps']);
+  const allowed = new Set(['version', 'action', 'application', 'windowId', 'uid', 'frameId', 'operation', 'value', 'x', 'y', 'dx', 'dy', 'durationMs', 'button', 'keys', 'limit', 'offset', 'steps', 'pace']);
   if (input.version !== VERSION || !ACTIONS.includes(input.action as NativeAction) || Object.keys(input).some(key => !allowed.has(key))) throw new Error('invalid_request');
   for (const key of ['application', 'windowId', 'uid', 'frameId', 'operation', 'value', 'button']) if (input[key] !== undefined && (typeof input[key] !== 'string' || (input[key] as string).length > (key === 'value' ? 8000 : 200))) throw new Error('invalid_request');
   for (const key of ['x', 'y', 'dx', 'dy', 'durationMs', 'limit', 'offset']) if (input[key] !== undefined && (typeof input[key] !== 'number' || !Number.isFinite(input[key]))) throw new Error('invalid_request');
@@ -27,6 +27,7 @@ export function validateRequest(value: unknown): NativeRequest {
     if (input.operation === 'scroll' && (!Number.isInteger(input.dx ?? 0) || !Number.isInteger(input.dy ?? 0) || !(input.dx || input.dy))) throw new Error('invalid_request');
     if (input.button !== undefined && !['left', 'right', 'middle'].includes(String(input.button))) throw new Error('invalid_request');
   }
+  if (input.pace !== undefined && input.pace !== 'fast') throw new Error('invalid_request');
   if (input.action === 'batch') validateSteps(input);
   else if (input.steps !== undefined) throw new Error('invalid_request');
   if (input.action === 'launch_app' && !input.application) throw new Error('invalid_request');
